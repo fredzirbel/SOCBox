@@ -1853,11 +1853,14 @@ tr.feed-row td:first-child summary { color: var(--brand-orange); }
 .feed-limit { width: 5rem; }
 .feed-tag { flex: 1; min-width: 12rem; }
 .feed-msg { font-size: 0.8rem; color: var(--text-muted); }
-/* Match the import button's box model to the inputs so heights line up. */
+/* Match the import button's box model to the inputs so it sits level with them.
+   margin-top:0 cancels the `.bulk-form .btn` top margin (meant for the Start
+   button) that otherwise pushes this row's button ~8px below the tag bar. */
 .feed-import .btn {
+    margin-top: 0;
     padding: 0.5rem 1rem;
     font-size: 0.85rem;
-    line-height: 1.6;
+    line-height: 1.4;
     border: 1px solid transparent;
 }
 
