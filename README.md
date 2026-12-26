@@ -1,6 +1,6 @@
 <div align="center">
 
-# SOC Box - The SOC Analyst's Toolbox
+# SOC Box
 
 **The containerized SOC analyst toolbox: URL/phishing detonation, IP enrichment, and KQL hunting queries.**
 
