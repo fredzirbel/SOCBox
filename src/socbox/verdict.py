@@ -16,7 +16,7 @@ one that saw a fake sign-in page. So the verdict is made in three steps:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from socbox.models import (
@@ -52,6 +52,17 @@ _HUMAN_CHECK = re.compile(
     re.IGNORECASE,
 )
 
+# "Claim your 100,000 coins, enter your username, verification required"
+_REWARD = re.compile(
+    r"\b(?:claim|get|receive|redeem|win)\b.{0,40}"
+    r"(?:free|reward|bonus|gift|prize|airdrop|\d[\d,.]{3,})",
+    re.IGNORECASE | re.DOTALL,
+)
+_REWARD_ASKS = re.compile(
+    r"\b(?:enter|connect|type)\b.{0,20}(?:user ?name|wallet|player id|gamertag|e-?mail)", re.IGNORECASE,
+)
+_REWARD_CHECK = re.compile(r"verif(?:y|ication)|not a robot", re.IGNORECASE)
+
 _PROOF_SCORE = 90.0
 _PROOF_CONFIDENCE = 95.0
 _HINT_SCORE = 45.0
@@ -78,7 +89,8 @@ def decide(
     """Return the verdict for a finished scan. See the module text for the rules."""
     score, category, confidence = calculate_score(results, feeds, config)
     malicious_from = float(config.get("scoring", {}).get("thresholds", {}).get("malicious", 60))
-    downloaded = download is not None and download.detected
+    # A provider's warning in place of the page is not a file.
+    downloaded = download is not None and download.detected and not page.blocked_as
 
     proof = _proof(results, page, {t.id for t in techniques}, download)
     if download is not None and downloaded and (proof or category is RiskCategory.MALICIOUS):
@@ -108,6 +120,27 @@ def decide(
         score, category, confidence,
         "No signs of an attack. That is not proof that the page is safe.",
     )
+
+
+def decide_without_feeds(
+    results: list[AnalyzerResult],
+    page: PageFacts,
+    techniques: list[ThreatClassification],
+    download: FileDownloadInfo | None,
+    config: dict[str, Any],
+) -> Verdict:
+    """The verdict from SOC Box's own checks, as if nobody else knew the page yet.
+
+    The live test uses it: a page that VirusTotal lists says little about how
+    well SOC Box recognizes new ones.
+    """
+    if page.blocked_as:
+        page = replace(page, blocked_as="", problem="A provider's warning hides the page.")
+        download = None
+    if download is not None:
+        download = replace(download, vt_detections=0)
+    own = [r for r in results if r.analyzer_name != "Threat Feed Integration"]
+    return decide(own, [], page, techniques, download, config)
 
 
 def _proof(
@@ -148,6 +181,27 @@ def _proof(
         if sign:
             return f"Fake {brand} sign-in page: it asks for a password, and {sign}."
 
+    if page.brand and page.brand_address:
+        brand = page.brand
+        if page.brand_address == "copy":
+            return (
+                f"Copy of {brand}: the page names {brand}, "
+                f"but {page.host} isn't {brand}'s address."
+            )
+        sign = _address_sign(results) or _new_certificate(results)
+        if sign:
+            return f"Fake {brand} page: the address {page.host} uses the brand's name, and {sign}."
+
+    if page.disguised_password:
+        label = page.disguised_password
+        if "password" not in label:
+            return f"The page asks for a password in a field that it labels \"{label}\"."
+        if page.free_host:
+            return (
+                f"The page collects passwords in a normal text field on {page.host}, "
+                f"where anybody can publish a page."
+            )
+
     delivered = page.program_link or (download.filename if download and download.detected else "")
     if "fake_update" in techniques and lure and delivered:
         return f"Fake update: the page says that software is out of date and offers {delivered}."
@@ -161,6 +215,18 @@ def _hint(page: PageFacts, techniques: list[ThreatClassification]) -> str:
             f"The page names {page.brand} and asks for a password, "
             f"but {page.host} isn't a known {page.brand} address."
         )
+    if page.brand and page.brand_address:
+        return (
+            f"The page names {page.brand} and uses the name in its address, "
+            f"but {page.host} isn't a known {page.brand} address."
+        )
+    if page.disguised_password:
+        return "The page asks for a password in a normal text field."
+    if (
+        len(page.text) < _LURE_TEXT_LENGTH and _REWARD.search(page.text)
+        and _REWARD_ASKS.search(page.text) and _REWARD_CHECK.search(page.text)
+    ):
+        return "The page promises a reward and asks for an account name and a verification."
     if page.asks_password and page.form_target:
         return f"The page asks for a password and sends it to {page.form_target}."
     for technique in techniques:
@@ -194,6 +260,15 @@ def _address_sign(results: list[AnalyzerResult]) -> str:
                 if finding.score_contribution >= _ADDRESS_SIGN_POINTS:
                     text = finding.description
                     return text[0].lower() + text[1:]
+    return ""
+
+
+def _new_certificate(results: list[AnalyzerResult]) -> str:
+    """Return the finding about a certificate that is only days old, or ""."""
+    for result in results:
+        for finding in result.findings:
+            if finding.description.startswith("Certificate issued very recently"):
+                return finding.description[0].lower() + finding.description[1:]
     return ""
 
 

@@ -111,6 +111,9 @@ verdict (`src/socbox/verdict.py`) is made in three steps, and always comes with 
    - a page that names a known brand and asks for a password, on a domain that isn't the brand's,
      *and* sends the password to another domain, uses the brand's name in its address, or has a
      suspicious address (new domain, raw IP address, lookalike name, ...)
+   - a copy of a known brand's site under the brand's name with another ending (`roblox.com.pt`)
+     or a lookalike name (`robiox`)
+   - a password request in a normal text field with a misspelled label, or on a free site builder
    - a ClickFix page: a fake check or error that makes the visitor paste and run a command
    - a fake update that offers a program
    - a file that VirusTotal knows, a Google Safe Browsing match, or a security provider's warning page
@@ -132,7 +135,7 @@ Files get their own verdicts: **Malicious File Download** and **Suspicious File 
 The score is the weighted average of the analyzers (0-100). A threat feed can only raise it:
 new phishing pages are in no feed yet, so a feed without a match says nothing. With a match, the
 score is 45% analyzers and 55% feeds (VirusTotal 40%, Google Safe Browsing 35%, AbuseIPDB 25%),
-and strong matches set a minimum, for example 65 for 10 or more VirusTotal detections.
+and strong matches set a minimum, for example 60 (Malicious) for 7 or more VirusTotal detections.
 
 **Confidence** is 95% for proof, 75 to 95% for a high score, 30 to 80% for Uncertain, and at most
 85% for Nothing Found, depending on how many checks ran.
@@ -273,7 +276,8 @@ is one URL per line on stdout - treat it as live malicious infrastructure.
 
 `socbox-livetest` measures SOC Box against real pages: fresh phishing links from the
 [OpenPhish community feed](https://github.com/openphish/public_feed) (non-commercial use only),
-and 20 well-known sites that must not raise an alarm. It counts hits, misses and false alarms.
+and 40 well-known sites that must not raise an alarm. It counts hits, misses and false alarms,
+and also what SOC Box would have said if no threat feed knew the page.
 
 ```bash
 docker compose exec socbox socbox-livetest --phishing 30

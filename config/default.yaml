@@ -116,6 +116,7 @@ requests:
   # Production-safe default. Set false only for controlled lab analysis.
   verify_ssl: true
 
+# Brands that phishing pages copy often. Add the ones your users see.
 brands:
   - google.com
   - microsoft.com
@@ -127,35 +128,122 @@ brands:
   - chase.com
   - bankofamerica.com
   - wellsfargo.com
+  - capitalone.com
+  - americanexpress.com
+  - citibank.com
   - dropbox.com
+  - docusign.com
+  - adobe.com
   - linkedin.com
   - instagram.com
+  - whatsapp.com
+  - telegram.org
+  - tiktok.com
+  - discord.com
   - twitter.com
   - github.com
+  - spotify.com
+  - yahoo.com
+  - ebay.com
+  - walmart.com
+  - booking.com
+  - airbnb.com
+  - dhl.com
+  - fedex.com
+  - usps.com
+  - xfinity.com
+  - roblox.com
+  - steampowered.com
+  - epicgames.com
+  - coinbase.com
+  - binance.com
+  - kucoin.com
+  - kraken.com
+  - metamask.io
+  - opensea.io
   - midjourney.com
 
-# How a brand writes its name, where that differs from the domain
+# How a brand writes its name, where that differs from the domain. The first
+# name is the one that SOC Box shows.
 brand_names:
+  microsoft: [Microsoft, Office 365, Microsoft 365, OneDrive, SharePoint, Outlook Web]
+  facebook: [Facebook, Meta for Business, Meta Business]
   paypal: PayPal
   bankofamerica: Bank of America
   wellsfargo: Wells Fargo
+  capitalone: Capital One
+  americanexpress: American Express
+  docusign: DocuSign
   linkedin: LinkedIn
+  whatsapp: WhatsApp
+  tiktok: TikTok
   github: GitHub
+  ebay: eBay
+  booking: Booking.com
+  dhl: DHL
+  fedex: FedEx
+  usps: USPS
+  roblox: [Roblox, Robux]
+  steampowered: [Steam, Steam Community]
+  epicgames: Epic Games
+  kucoin: KuCoin
+  metamask: MetaMask
+  opensea: OpenSea
+
+# Brands that own their name under every ending, such as amazon.de. For all
+# others the name alone proves nothing: roblox.com.pt isn't Roblox.
+brands_worldwide: [google, amazon, ebay, yahoo, dhl, booking, airbnb, americanexpress, citibank, binance, walmart]
 
 # Other domains that belong to these brands. A real Microsoft sign-in page on
 # microsoftonline.com must not count as a fake one.
 brand_domains:
   google: [youtube.com, gmail.com, blogger.com, android.com, withgoogle.com, goo.gle]
-  microsoft: [microsoftonline.com, live.com, office.com, outlook.com, azure.com, msn.com, bing.com, skype.com, xbox.com, windows.com, visualstudio.com, github.com, linkedin.com]
+  microsoft: [microsoftonline.com, live.com, office.com, outlook.com, azure.com, msn.com, bing.com, skype.com, xbox.com, windows.com, visualstudio.com, sharepoint.com, office365.com, github.com, linkedin.com]
   apple: [icloud.com]
   amazon: [aws.com, awsapps.com, primevideo.com, audible.com, twitch.tv]
   facebook: [meta.com, messenger.com, instagram.com, whatsapp.com]
   instagram: [facebook.com, meta.com]
+  whatsapp: [whatsapp.net, wa.me, facebook.com, meta.com]
+  telegram: [t.me, telegram.me]
+  discord: [discord.gg, discordapp.com]
   chase: [jpmorgan.com, jpmorganchase.com]
   bankofamerica: [bofa.com, ml.com]
   wellsfargo: [wf.com]
+  citibank: [citi.com, citigroup.com]
+  americanexpress: [amex.com]
+  docusign: [docusign.net]
+  dropbox: [dropboxusercontent.com, hellosign.com]
   twitter: [x.com]
   github: [githubassets.com, githubstatus.com]
+  xfinity: [comcast.net, comcast.com]
+  steampowered: [steamcommunity.com, steamgames.com, valvesoftware.com]
+  epicgames: [unrealengine.com, fortnite.com]
+  metamask: [consensys.io, consensys.net]
+
+# Site builders and hosts where anybody can publish a page within minutes
+free_hosts:
+  - weebly.com
+  - weeblysite.com
+  - wixsite.com
+  - wixstudio.com
+  - godaddysites.com
+  - blogspot.com
+  - wordpress.com
+  - webflow.io
+  - square.site
+  - framer.app
+  - gitbook.io
+  - github.io
+  - pages.dev
+  - workers.dev
+  - netlify.app
+  - vercel.app
+  - web.app
+  - firebaseapp.com
+  - glitch.me
+  - carrd.co
+  - jimdosite.com
+  - mystrikingly.com
 
 url_shorteners:
   - bit.ly

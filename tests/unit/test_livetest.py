@@ -30,14 +30,17 @@ def test_one_link_per_host():
 
 def test_summary_counts_and_names_no_link():
     rows = [
-        {"kind": "phishing", "outcome": "caught", "feeds": "", "url": "https://bad.test"},
-        {"kind": "phishing", "outcome": "caught", "feeds": "VirusTotal", "url": "https://bad2.test"},
-        {"kind": "phishing", "outcome": "not checked", "feeds": "", "url": "https://gone.test"},
+        {"kind": "phishing", "outcome": "caught", "feeds": "", "own_verdict": "Malicious",
+         "url": "https://bad.test"},
+        {"kind": "phishing", "outcome": "caught", "feeds": "VirusTotal",
+         "own_verdict": "Nothing Found", "url": "https://bad2.test"},
+        {"kind": "phishing", "outcome": "not checked", "own_verdict": "", "feeds": "",
+         "url": "https://gone.test"},
         {"kind": "good", "outcome": "false alarm", "feeds": "", "url": "https://ok.test"},
     ]
     text = livetest.summary(rows)
     assert "| Phishing pages that could be opened | 2 |" in text
-    assert "| Caught although no threat feed knew the link | 1 |" in text
+    assert "| Without the feeds: missed | 1 |" in text
     assert "| Normal pages called Malicious (false alarms) | 1 |" in text
     assert ".test" not in text
 

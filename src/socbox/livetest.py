@@ -54,6 +54,26 @@ GOOD_SITES = [
     "https://www.python.org/",
     "https://www.nasa.gov/",
     "https://www.cisa.gov/",
+    "https://www.roblox.com/login",
+    "https://store.steampowered.com/login/",
+    "https://discord.com/login",
+    "https://accounts.spotify.com/en/login",
+    "https://www.coinbase.com/signin",
+    "https://www.ebay.com/signin/",
+    "https://login.yahoo.com/",
+    "https://account.docusign.com/",
+    "https://www.capitalone.com/",
+    "https://www.americanexpress.com/",
+    "https://www.usps.com/",
+    "https://www.dhl.com/",
+    "https://www.walmart.com/",
+    "https://www.usbank.com/",
+    "https://www.pnc.com/",
+    "https://www.reddit.com/login/",
+    "https://gitlab.com/users/sign_in",
+    "https://stackoverflow.com/users/login",
+    "https://www.amazon.de/",
+    "https://www.bbc.com/",
 ]
 
 # Google's own test page, which Safe Browsing always lists as phishing.
@@ -77,12 +97,31 @@ def outcome(kind: str, verdict: str) -> str:
     return "not checked"
 
 
-def one_per_host(urls: list[str], limit: int) -> list[str]:
-    """Keep one link per host, so that one campaign can't fill the whole test."""
+def _host(url: str) -> str:
+    return urlsplit(url).netloc.lower().removeprefix("www.")
+
+
+def one_per_host(urls: list[str], limit: int, seen: set[str] | None = None) -> list[str]:
+    """Keep one link per host, so that one campaign can't fill the whole test.
+
+    Hosts in *seen* are left out: rules that were improved on some pages have
+    to prove themselves on others.
+    """
     by_host: dict[str, str] = {}
     for url in urls:
-        by_host.setdefault(urlsplit(url).netloc.lower(), url)
+        if _host(url) not in (seen or set()):
+            by_host.setdefault(_host(url), url)
     return list(by_host.values())[:limit]
+
+
+def hosts_in(path: str) -> set[str]:
+    """Return the hosts of an earlier results.csv."""
+    with open(path, newline="", encoding="utf-8") as fh:
+        return {_host(row["url"]) for row in csv.DictReader(fh)}
+
+
+def _error(reason: object) -> dict[str, str]:
+    return {"verdict": "Error", "reason": str(reason)[:200], "own_verdict": "", "feeds": ""}
 
 
 def scan(server: str, url: str, token: str = "") -> dict[str, str]:
@@ -94,17 +133,19 @@ def scan(server: str, url: str, token: str = "") -> dict[str, str]:
         )
         data = resp.json()
     except (requests.RequestException, ValueError) as exc:
-        return {"verdict": "Error", "reason": str(exc)[:200], "score": "", "feeds": ""}
+        return _error(exc)
     report = data.get("report")
     if not report:
         reason = data.get("error") or data.get("detail") or f"HTTP {resp.status_code}"
-        return {"verdict": "Error", "reason": str(reason)[:200], "score": "", "feeds": ""}
+        return _error(reason)
     matched = [f["feed_name"] for f in report.get("feed_results", []) if f.get("matched")]
     return {
         "verdict": report["risk_category"],
         "score": f"{report['overall_score']:.0f}",
         "feeds": ", ".join(sorted(matched)),
         "reason": report.get("recommendation", ""),
+        "own_verdict": report.get("verdict_without_feeds", ""),
+        "text": " ".join(report.get("page_text", "").split())[:300],
     }
 
 
@@ -112,16 +153,20 @@ def summary(rows: list[dict[str, str]]) -> str:
     """Return the counts as Markdown. It names no phishing link."""
     phishing = Counter(r["outcome"] for r in rows if r["kind"] == "phishing")
     good = Counter(r["outcome"] for r in rows if r["kind"] == "good")
-    alone = sum(1 for r in rows if r["outcome"] == "caught" and not r["feeds"])
+    own = Counter(outcome("phishing", r["own_verdict"]) for r in rows
+                  if r["kind"] == "phishing" and r["outcome"] != "not checked")
     seen = sum(phishing.values()) - phishing["not checked"]
     lines = [
         "| Real pages | Count |",
         "|---|---|",
         f"| Phishing pages that could be opened | {seen} |",
         f"| Caught (Malicious) | {phishing['caught']} |",
-        f"| Caught although no threat feed knew the link | {alone} |",
         f"| Handed to a person (Uncertain) | {phishing['needs a person']} |",
         f"| Missed (Nothing Found) | {phishing['missed']} |",
+        f"| Without the feeds: caught by SOC Box's own checks | {own['caught']} |",
+        f"| Without the feeds: handed to a person | {own['needs a person']} |",
+        f"| Without the feeds: missed | {own['missed']} |",
+        f"| Without the feeds: page hidden or empty | {own['not checked']} |",
         f"| Phishing links that were offline or blocked the scan | {phishing['not checked']} |",
         f"| Normal pages judged correctly | {good['correct']} |",
         f"| Normal pages called Malicious (false alarms) | {good['false alarm']} |",
@@ -165,6 +210,8 @@ def main() -> None:
                         help="Running SOC Box (default: the one in this container)")
     parser.add_argument("--phishing", type=int, default=30,
                         help="How many live phishing links to scan (default: 30, 0 = none)")
+    parser.add_argument("--skip", metavar="CSV",
+                        help="Leave out the phishing hosts of an earlier results.csv")
     parser.add_argument("--no-good", action="store_true", help="Skip the well-known sites")
     parser.add_argument("--output", default="livetest-results", help="Folder for the results")
     args = parser.parse_args()
@@ -178,15 +225,18 @@ def main() -> None:
             links = [item["url"] for item in fetch_openphish(limit=1000)]
         except requests.RequestException as exc:
             sys.exit(f"Could not load the OpenPhish feed: {exc}")
-        jobs += [("phishing", url) for url in one_per_host(links, args.phishing)]
+        seen = hosts_in(args.skip) if args.skip else set()
+        jobs += [("phishing", url) for url in one_per_host(links, args.phishing, seen)]
 
     token = os.environ.get("SOCBOX_API_TOKENS", "").split(",")[0].strip()
     folder = Path(args.output)
     folder.mkdir(parents=True, exist_ok=True)
     rows: list[dict[str, str]] = []
-    fields = ["kind", "outcome", "verdict", "score", "feeds", "reason", "url"]
+    fields = [
+        "kind", "outcome", "verdict", "score", "feeds", "own_verdict", "reason", "url", "text",
+    ]
     with open(folder / "results.csv", "w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=fields)
+        writer = csv.DictWriter(fh, fieldnames=fields, restval="")
         writer.writeheader()
         for number, (kind, url) in enumerate(jobs, 1):
             started = time.monotonic()

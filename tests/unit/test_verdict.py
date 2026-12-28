@@ -195,3 +195,61 @@ def test_downloads(monkeypatch, detections: int, category: RiskCategory) -> None
     )
     verdict = _judge(monkeypatch, "<p>Your download starts now.</p>", download=file)
     assert verdict.category is category
+
+
+# Gaps that the first test on live phishing pages showed (December 2026).
+
+ROBLOX = "<title>{name} - Roblox</title><h1>{name}</h1><p>Sign Up, Log In</p>"
+
+
+@pytest.mark.parametrize("host", ["www.roblox.com.pt", "www.robiox.com.gr"])
+def test_a_copy_under_the_brands_name(monkeypatch, host: str) -> None:
+    verdict = _judge(monkeypatch, ROBLOX.format(name="Player"), f"https://{host}/users/1/profile")
+    assert verdict.category is RiskCategory.MALICIOUS
+    assert "Copy of Roblox" in verdict.reason
+
+
+@pytest.mark.parametrize("brand, url", [
+    ("Roblox", "https://www.roblox.com/users/1/profile"),
+    ("Amazon", "https://www.amazon.de/"),
+])
+def test_the_brand_itself_is_no_copy(monkeypatch, brand: str, url: str) -> None:
+    html = f"<title>{brand}</title><p>Welcome back, please look around.</p>"
+    verdict = _judge(monkeypatch, html, url)
+    assert verdict.category is RiskCategory.NOTHING_FOUND
+
+
+def test_a_bank_may_name_apple_and_google(monkeypatch) -> None:
+    text = "<p>Apple and Google devices. Download on the App Store.</p>" * 4
+    html = f'<title>First Bank</title>{text}<form action="/in"><input type="password"></form>'
+    verdict = _judge(monkeypatch, html, "https://www.firstbank-example.com/")
+    assert verdict.category is RiskCategory.NOTHING_FOUND
+
+
+@pytest.mark.parametrize("label, host, category", [
+    ("Passworcl", "mail-example.com", RiskCategory.MALICIOUS),
+    ("Password *", "webmail.weebly.com", RiskCategory.MALICIOUS),
+    ("Password", "mail-example.com", RiskCategory.UNCERTAIN),
+    ("Passport", "webmail.weebly.com", RiskCategory.NOTHING_FOUND),
+])
+def test_a_password_in_a_text_field(monkeypatch, label, host, category) -> None:
+    html = (
+        "<title>Home</title><p>Please fill in the form below.</p>"
+        f'<form><label for="a">{label}</label><input type="text" id="a"></form>'
+    )
+    assert _judge(monkeypatch, html, f"https://{host}/").category is category
+
+
+def test_cloudflares_warning_is_not_a_download(monkeypatch) -> None:
+    html = "<title>Suspected Phishing | Cloudflare</title><p>This website has been reported.</p>"
+    verdict = _judge(monkeypatch, html)
+    assert verdict.category is RiskCategory.MALICIOUS
+    assert "Cloudflare" in verdict.reason
+
+
+def test_a_reward_for_an_account_name_needs_a_person(monkeypatch) -> None:
+    html = (
+        "<title>Rapid</title><p>Claim your 100,000 coins. Enter your username to connect. "
+        "Verification Required</p>"
+    )
+    assert _judge(monkeypatch, html).category is RiskCategory.UNCERTAIN

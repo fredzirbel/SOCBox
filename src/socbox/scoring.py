@@ -282,6 +282,7 @@ def _apply_feed_floor(
     Floors (based on VT detection count):
       - 20+ detections → composite floor 75 (Malicious)
       - 10+ detections → composite floor 65 (Malicious)
+      - 7+  detections → composite floor 60 (Malicious)
       - 5+  detections → composite floor 40 (Uncertain)
       - 3+  detections → composite floor 30 (Uncertain)
 
@@ -305,6 +306,8 @@ def _apply_feed_floor(
                 composite = max(composite, 75.0)
             elif detections >= 10:
                 composite = max(composite, 65.0)
+            elif detections >= 7:
+                composite = max(composite, 60.0)
             elif detections >= 5:
                 composite = max(composite, 40.0)
             elif detections >= 3:

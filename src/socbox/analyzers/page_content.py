@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
+from difflib import SequenceMatcher
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -33,7 +35,33 @@ _PROGRAM_SUFFIXES = frozenset({
 
 # A page this short that loads a CAPTCHA is only the gate, not the site behind it.
 _GATE_TEXT_LENGTH = 600
+# Nearly every site names these companies for their apps, maps and sign-ins.
+_EVERYDAY_MENTIONS = re.compile(
+    r"google (?:play|maps|pay|analytics|calendar|chrome|recaptcha)|app store"
+    r"|apple (?:pay|wallet|music)"
+    r"|(?:sign (?:in|up)|log ?in|continue|share|connect|follow us)\s+(?:with|on|to|using|via)\s+"
+    r"(?:google|apple|facebook|microsoft|github|linkedin|instagram|twitter|x|discord|whatsapp|tiktok)",
+)
+
+# Words that may stand next to "password" in the label of a password field.
+_PASSWORD_LABEL_WORDS = frozenset({
+    "your", "enter", "email", "mail", "account", "confirm", "current", "the", "webmail",
+})
+_TEXT_INPUT = re.compile(r"^\s*(?:text|email|tel|search)?\s*$", re.IGNORECASE)
+
 _CAPTCHA_MARKERS = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha")
+
+
+def _plain(text: str) -> str:
+    """Lowercase, and without accents: "K\u00daC\u00d4IN" reads as "kucoin"."""
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _unmask(name: str) -> str:
+    """Map characters that look alike to one form, so that "robiox" equals "roblox"."""
+    name = _plain(name).replace("rn", "m").replace("vv", "w").replace("cl", "d")
+    return name.translate(str.maketrans("i1|05", "lllos"))
 
 
 class PageContentAnalyzer(BaseAnalyzer):
@@ -132,7 +160,18 @@ class PageContentAnalyzer(BaseAnalyzer):
             )
 
         soup = BeautifulSoup(html_text, "html.parser")
-        hostname = urlparse(page_url).hostname or ""
+        # A page can replace itself with one that it made up ("blob:https://...").
+        hostname = urlparse(page_url.removeprefix("blob:")).hostname or ""
+
+        # The provider's warning can also reach only the browser.
+        if not facts.blocked_as and self._is_cloudflare_warning(soup):
+            finding = Finding(
+                description="Cloudflare blocked this page as suspected phishing",
+                score_contribution=30.0,
+                severity="high",
+            )
+            extra_findings.append(finding)
+            facts.blocked_as = finding.description
 
         for tag in soup.find_all("script"):
             src = tag.get("src")
@@ -143,8 +182,17 @@ class PageContentAnalyzer(BaseAnalyzer):
                 facts.scripts.append(body[:50000])
         facts.host = hostname
         facts.text = soup.get_text(" ", strip=True)[:200000]
-        facts.brand = self._foreign_brand(soup, hostname, config)[0]
+        brand, _, prominent = self._foreign_brand(soup, hostname, config)
+        if prominent:
+            facts.brand = brand
+            facts.brand_address = self._brand_address(brand, hostname, config)
         facts.asks_password = soup.find("input", {"type": _PASSWORD}) is not None
+        if not facts.asks_password:
+            facts.disguised_password = self._disguised_password(soup)
+            facts.asks_password = bool(facts.disguised_password)
+        facts.free_host = any(
+            hostname.endswith("." + host) for host in config.get("free_hosts", []) or []
+        )
         facts.form_target = self._foreign_form_target(soup, hostname, password_only=True)
         facts.program_link = self._program_link(soup)
         facts.problem = self._page_problem(soup, facts, status_code)
@@ -375,45 +423,115 @@ class PageContentAnalyzer(BaseAnalyzer):
         Returns:
             Finding if brand mismatch is detected.
         """
-        brand, count, in_title = self._foreign_brand(soup, hostname, config)
+        brand, count, prominent = self._foreign_brand(soup, hostname, config)
         if not brand:
             return None
         return Finding(
             description=(
                 f"Brand '{brand}' referenced {count}x in page "
-                f"(title match: {in_title}) but domain is "
+                f"(in title or heading: {prominent}) but domain is "
                 f"'{tldextract.extract(hostname).domain.lower() or hostname}'"
             ),
-            score_contribution=30.0,
-            severity="high",
+            score_contribution=30.0 if prominent else 10.0,
+            severity="high" if prominent else "low",
         )
 
     @staticmethod
-    def _foreign_brand(
-        soup: BeautifulSoup, hostname: str, config: dict[str, Any]
-    ) -> tuple[str, int, bool]:
-        """Return (brand, mentions, in title) for a brand that doesn't own the domain.
-
-        A brand counts if the title names it or the page names it three times.
-        """
-        extracted = tldextract.extract(hostname)
-        site_name, site_domain = extracted.domain.lower(), extracted.registered_domain
-        owned = config.get("brand_domains", {}) or {}
-        names = config.get("brand_names", {}) or {}
-        text = soup.get_text(separator=" ").lower()
+    def _is_cloudflare_warning(soup: BeautifulSoup) -> bool:
+        """Is this Cloudflare's "Suspected Phishing" page, not a page about it?"""
         title = soup.title.get_text().lower() if soup.title else ""
+        return "suspected phishing" in title and "cloudflare" in title
 
+    @staticmethod
+    def _brand_names(brand_fqdn: str, config: dict[str, Any]) -> tuple[str, list[str]]:
+        """Return the brand's domain name and how it is written, main name first."""
+        key = tldextract.extract(brand_fqdn).domain.lower()
+        names = (config.get("brand_names", {}) or {}).get(key, key.capitalize())
+        return key, [names] if isinstance(names, str) else list(names)
+
+    @staticmethod
+    def _owns(key: str, brand_fqdn: str, hostname: str, config: dict[str, Any]) -> bool:
+        """Does the brand own this host? The name alone is no proof (paypal.com.pt)."""
+        site = tldextract.extract(hostname)
+        domain = site.registered_domain.lower()
+        owned = (config.get("brand_domains", {}) or {}).get(key, [])
+        if domain == brand_fqdn.lower() or domain in owned:
+            return True
+        return site.domain.lower() == key and key in (config.get("brands_worldwide", []) or [])
+
+    def _brand_address(self, brand: str, hostname: str, config: dict[str, Any]) -> str:
+        """Say how the address uses the brand's name: "copy", "part" or ""."""
+        site = tldextract.extract(hostname)
         for brand_fqdn in config.get("brands", []):
-            brand = tldextract.extract(brand_fqdn).domain.lower()
-            if brand == site_name or site_domain in owned.get(brand, []):
+            key, names = self._brand_names(brand_fqdn, config)
+            if names[0] != brand:
                 continue
-            name = names.get(brand, brand.capitalize())
-            word = re.compile(rf"(?<![a-z0-9])(?:{brand}|{re.escape(name.lower())})(?![a-z])")
+            if _unmask(site.domain) == _unmask(key):
+                return "copy"
+            if len(key) >= 5 and _unmask(key) in _unmask(hostname.replace("-", "")):
+                return "part"
+        return ""
+
+    @staticmethod
+    def _disguised_password(soup: BeautifulSoup) -> str:
+        """Return the label of a normal text field that asks for a password, or "".
+
+        Site builders have no password field in their forms, so phishing pages
+        made there use a text field, often with a misspelled label.
+        """
+        labels = {tag.get("for"): tag.get_text(" ") for tag in soup.find_all("label")}
+        for field in soup.find_all("input"):
+            if not _TEXT_INPUT.match(field.get("type") or ""):
+                continue
+            outer = field.find_parent("label")
+            for label in (
+                labels.get(field.get("id")) if field.get("id") else None,
+                outer.get_text(" ") if outer else None,
+                field.get("placeholder"),
+                field.get("aria-label"),
+            ):
+                words = re.findall(r"[^\W_]+", (label or "").lower())
+                rest = [w for w in words if _plain(w) not in _PASSWORD_LABEL_WORDS]
+                if len(rest) != 1:
+                    continue
+                likeness = SequenceMatcher(None, _unmask(rest[0]), _unmask("password")).ratio()
+                if likeness >= 0.85:
+                    return " ".join(words)
+        return ""
+
+    def _foreign_brand(
+        self, soup: BeautifulSoup, hostname: str, config: dict[str, Any]
+    ) -> tuple[str, int, bool]:
+        """Return (brand, mentions, prominent) for a brand that doesn't own the site.
+
+        A brand is prominent if the title, a heading or a logo names it. Three
+        mentions in the text alone are only a small sign: banks and shops name
+        Apple and Google all the time.
+        """
+        brands = [(*self._brand_names(b, config), b) for b in config.get("brands", [])]
+        # A brand's own site may name every other brand.
+        if any(self._owns(key, fqdn, hostname, config) for key, _, fqdn in brands):
+            return "", 0, False
+
+        def clean(text: str) -> str:
+            return _EVERYDAY_MENTIONS.sub(" ", " ".join(_plain(text).split()))
+
+        text = clean(soup.get_text(separator=" "))
+        heads = [soup.title.get_text()] if soup.title else []
+        heads += [tag.get_text(" ") for tag in soup.find_all(["h1", "h2"])[:5]]
+        heads += [tag.get("alt") or "" for tag in soup.find_all("img", alt=True)[:3]]
+        head = " \n ".join(clean(part) for part in heads)
+
+        mentioned = ("", 0, False)
+        for key, names, _ in brands:
+            words = "|".join(re.escape(_plain(name)) for name in [key, *names])
+            word = re.compile(rf"(?<![a-z0-9])(?:{words})(?![a-z])")
             count = len(word.findall(text))
-            in_title = word.search(title) is not None
-            if in_title or count >= 3:
-                return name, count, in_title
-        return "", 0, False
+            if word.search(head):
+                return names[0], count, True
+            if count >= 3 and not mentioned[0]:
+                mentioned = (names[0], count, False)
+        return mentioned
 
     def _detect_hidden_fields(self, soup: BeautifulSoup) -> Finding | None:
         """Detect suspiciously hidden form fields.

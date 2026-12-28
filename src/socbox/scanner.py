@@ -31,7 +31,7 @@ from socbox.models import (
 )
 from socbox.scoring import score_breakdown
 from socbox.screenshot import capture_multi_screenshots, capture_screenshot
-from socbox.verdict import decide
+from socbox.verdict import decide, decide_without_feeds
 
 logger = logging.getLogger(__name__)
 
@@ -360,6 +360,10 @@ def scan_url(
         classifications, scan_meta.get("file_download"), config,
     )
 
+    own_verdict = decide_without_feeds(
+        analyzer_results, page_facts, classifications, scan_meta.get("file_download"), config,
+    )
+
     # Capture multi-screenshots (initial + CTA click)
     multi_screenshots: dict[str, str | None] = {
         "initial": None,
@@ -421,6 +425,7 @@ def scan_url(
             or url
         ),
         page_text=page_facts.text,
+        verdict_without_feeds=own_verdict.category.value,
     )
 
 
