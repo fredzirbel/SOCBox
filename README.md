@@ -12,12 +12,12 @@
 
 ---
 
-SOC Box is a containerized toolbox for SOC analysts - a homepage hub of self-hosted apps for the pivots analysts make all day. Its flagship URL scanner detonates suspect links across 8 security dimensions simultaneously - lexical analysis, SSL certificates, WHOIS records, HTTP headers, page content, link discovery, file downloads, and threat intelligence feeds - and produces a weighted risk score with an interactive results dashboard streamed in real time. Alongside it: multi-source IP enrichment and a KQL hunting-query generator.
+SOC Box is a containerized toolbox for SOC analysts - a homepage hub of self-hosted apps for the pivots analysts make all day. Its flagship URL scanner detonates suspect links across 8 security dimensions simultaneously - lexical analysis, SSL certificates, WHOIS records, HTTP headers, page content, link discovery, file downloads, and threat intelligence feeds - and gives a verdict with its reason in an interactive results dashboard streamed in real time. Alongside it: multi-source IP enrichment and a KQL hunting-query generator.
 
 ## Features
 
-- **URL Scanner** (`/`) - the flagship tool: detonates a suspect link across **8 security analyzers** running concurrently on the URL, network, and content layers, streams results in real time over SSE, and renders a **3-tier verdict** (Safe / Uncertain / Malicious) with weighted confidence percentages
-  - **In-Browser CAPTCHA Solving** - pauses on an un-automatable CAPTCHA and surfaces the live detonation browser to the analyst (CLI on-screen, or transparent self-hosted noVNC takeover in the web UI); clearance is captured once and replayed across the scan
+- **URL Scanner** (`/`) - the flagship tool: detonates a suspect link across **8 security analyzers** running concurrently on the URL, network, and content layers, streams results in real time over SSE, and gives a **verdict with a reason** (Malicious / Uncertain / Nothing Found / Could Not Check)
+  - **In-Browser CAPTCHA Solving** - pauses on an un-automatable CAPTCHA and surfaces the live detonation browser to the analyst (CLI on-screen, or transparent self-hosted noVNC takeover in the web UI); asks once per scan, and only when the CAPTCHA hides the page
   - **Playwright-based Screenshot Capture** with URL banner overlay and redirect detection
   - **Active Link Discovery** - clicks sign-in/login buttons to find hidden credential harvesters
   - **File Download Analysis** - detects automatic downloads, computes SHA-1 and SHA-256, queries VirusTotal
@@ -38,10 +38,14 @@ SOC Box is a containerized toolbox for SOC analysts - a homepage hub of self-hos
 Pull and run the pre-built image:
 
 ```bash
-docker run -p 8080:8000 --shm-size=2g ghcr.io/fredzirbel/socbox:latest
+docker run --rm -p 127.0.0.1:8080:8000 --shm-size=2g -e SOCBOX_AUTH_DEV=1 ghcr.io/fredzirbel/socbox:latest
 ```
 
 Open **http://localhost:8080** and paste a URL to scan.
+
+`SOCBOX_AUTH_DEV=1` turns the sign-in off. That is safe here because `127.0.0.1` lets only
+your own computer reach the page. To share SOC Box with others, set up single sign-on first
+(see [Security & Hardening](#security--hardening)). Without either, SOC Box refuses to start.
 
 ### Docker Compose (with API Keys)
 
@@ -50,21 +54,35 @@ For full threat feed integration:
 ```bash
 git clone https://github.com/fredzirbel/SOCBox.git
 cd SOCBox
-cp config/default.yaml config/local.yaml
 ```
 
-Edit `config/local.yaml` with your API keys, then:
+Put the keys that you have into a file named `.env` in this folder. Git ignores it.
+
+```ini
+VIRUSTOTAL_API_KEY=your_key
+GOOGLE_SAFEBROWSING_API_KEY=your_key
+ABUSEIPDB_API_KEY=your_key
+SOCBOX_CAPTCHA_VIEWER=1
+```
+
+`SOCBOX_CAPTCHA_VIEWER=1` is optional: a scan that meets a CAPTCHA waits until you solve it.
+Then start it, and check that the keys work:
 
 ```bash
-docker compose up --build
+docker compose up --build -d
+docker compose exec socbox socbox-livetest --check-keys
 ```
+
+Compose also listens on your own computer only and starts without a sign-in.
+`.env` or the shell can change that: `SOCBOX_BIND`, `SOCBOX_AUTH_DEV`.
 
 ### Environment Variables
 
 Alternatively, pass API keys as environment variables:
 
 ```bash
-docker run -p 8080:8000 --shm-size=2g \
+docker run --rm -p 127.0.0.1:8080:8000 --shm-size=2g \
+  -e SOCBOX_AUTH_DEV=1 \
   -e VIRUSTOTAL_API_KEY=your_key \
   -e GOOGLE_SAFEBROWSING_API_KEY=your_key \
   -e ABUSEIPDB_API_KEY=your_key \
@@ -78,38 +96,64 @@ docker run -p 8080:8000 --shm-size=2g \
 | **URL Lexical Analysis** | 20 | Domain age indicators, typosquatting (Levenshtein distance), suspicious TLDs, URL shorteners, excessive subdomains, IP-based URLs, homoglyph characters |
 | **WHOIS/DNS Inspection** | 15 | Domain registration age, registrar privacy/proxy use, whether the domain resolves (NXDOMAIN), missing MX (email) records |
 | **HTTP Response Analysis** | 15 | Redirect chains, missing security headers (CSP, X-Frame-Options), suspicious status codes, cross-domain redirects |
-| **Page Content Analysis** | 15 | Login form detection, brand impersonation keywords, hidden form fields, credential harvesting patterns |
+| **Page Content Analysis** | 15 | The page as a browser shows it, after its scripts ran: login form detection, brand impersonation keywords, hidden form fields, credential harvesting patterns |
 | **Download Analysis** | 15 | Detects auto-downloads, flags suspicious file extensions, computes SHA-1 and SHA-256, queries VirusTotal for file reputation |
 | **SSL/TLS Certificate** | 10 | Free-CA certificate on a brand-impersonating domain, very recently issued certs, SAN/hostname mismatch, expired certificates (cert parsed from DER so it works even when validation would fail) |
 | **Link Discovery** | 10 | Clicks auth-related buttons on the page, inspects destination for credential forms, cross-domain redirects, and brand spoofing |
 | **Threat Feed Integration** | 0 | Queries VirusTotal, Google Safe Browsing, and AbuseIPDB for findings display; feed impact is scored via blended threat-feed signal below |
 
-## Scoring
+## Verdicts
 
-SOC Box uses a **dual-signal scoring engine** that blends analyzer scores (45%) with threat feed results (55%) into a final 0-100 risk score. Feed scoring is **severity-aware** - a URL flagged by 20 VirusTotal engines scores far higher than one with 3 detections, rather than treating all matches equally.
+An average over many small hints is a poor judge of a page that is plainly an attack. So the
+verdict (`src/socbox/verdict.py`) is made in three steps, and always comes with its reason:
 
-Threat feeds contribute once through the blended feed signal (not double-counted through analyzer weighting).
+1. **Proof decides.** Some findings have no harmless explanation. One of them means **Malicious**:
+   - a page that names a known brand and asks for a password, on a domain that isn't the brand's,
+     *and* sends the password to another domain, uses the brand's name in its address, or has a
+     suspicious address (new domain, raw IP address, lookalike name, ...)
+   - a copy of a known brand's site under the brand's name with another ending (`roblox.com.pt`)
+     or a lookalike name (`robiox`)
+   - a password request in a normal text field with a misspelled label, or on a free site builder
+   - a ClickFix page: a fake check or error that makes the visitor paste and run a command
+   - a fake update that offers a program
+   - a file that VirusTotal knows, a Google Safe Browsing match, or a security provider's warning page
+2. **Strong hints stop the all-clear.** For example, a password page with a foreign brand but no
+   second sign is **Uncertain**. So is a page that presents itself as a known brand on a host
+   where anybody can publish, or on a domain that is only days old.
+3. **Otherwise the score decides.**
 
-| Score | Category | Meaning |
-|-------|----------|---------|
-| 0-25 | **Safe** | No significant indicators detected |
-| 26-59 | **Uncertain** | Some anomalies - investigate further before taking action |
-| 60-100 | **Malicious** | Strong phishing indicators or confirmed by threat intelligence |
+| Verdict | Score | Meaning |
+|---------|-------|---------|
+| **Malicious** | 60-100 | Proof, or strong evidence from several sources |
+| **Uncertain** | 26-59 | A person should look at it |
+| **Nothing Found** | 0-25 | The page was checked and shows no signs of an attack. That is not proof that it is safe |
+| **Could Not Check** | any | SOC Box didn't get to see the page: no answer, an error, a CAPTCHA, an empty page |
 
-Special categories exist for file download threats: **Malicious File Download** and **Suspicious File Download**.
+Files get their own verdicts: **Malicious File Download** and **Suspicious File Download**.
 
-**Confidence** is tuned for SOC analyst clarity: Malicious verdicts report **100% confidence**; a **Safe** verdict scales with how much evidence was gathered (a full scan → 100%, but a thin scan where the site was unreachable and only lexical analysis ran → lower, so a green verdict built on sparse data is visibly less certain); **Uncertain** scales **30-80%** on a U-curve (higher near decision boundaries, lowest in the ambiguous middle).
+### The score
 
-**Feed floor enforcement** prevents strong VirusTotal signals from being diluted into "Safe" when other feeds (GSB, AbuseIPDB) haven't indexed the campaign yet. For example, 10+ VT detections enforce a minimum composite score of 65 (Malicious).
+The score is the weighted average of the analyzers (0-100). A threat feed can only raise it:
+new phishing pages are in no feed yet, so a feed without a match says nothing. With a match, the
+score is 45% analyzers and 55% feeds (VirusTotal 40%, Google Safe Browsing 35%, AbuseIPDB 25%),
+and strong matches set a minimum, for example 60 (Malicious) for 7 or more VirusTotal detections.
 
-Threat feed matches are weighted individually (VirusTotal 40%, Google Safe Browsing 35%, AbuseIPDB 25%) and blended with analyzer evidence.
+**Confidence** is 95% for proof, 75 to 95% for a high score, 30 to 80% for Uncertain, and at most
+85% for Nothing Found, depending on how many checks ran.
+
+### Known limits
+
+- A sign-in page inside a frame, or drawn as a picture, isn't recognized
+- Only the brands in `config/default.yaml` are known. Add the ones your users see
+- A page can show scanners something else than visitors
 
 ## Security & Hardening
 
 SOC Box fetches attacker-controlled URLs server-side and renders their content back to analysts, so it is built to sit safely inside a SOC:
 
 - **Authentication** - analysts sign in via **OIDC SSO** (Azure AD / Okta); the AI triage agent / SOAR authenticates with **bearer service tokens**. A fail-closed, SSE-safe ASGI middleware gates every page, `/api/*`, `/stream`, and `/screenshots`. `auth.mode` ∈ {`oidc`, `dev`, `disabled`}; `dev` auto-login requires `SOCBOX_AUTH_DEV=1`.
-- **SSRF guard** - every scan target is resolved and rejected if it lands on a private / loopback / link-local / cloud-metadata address. The DoH resolution fallback and the async webhook `callback_url` are held to the same check, so neither can be used to reach internal services.
+- **SSRF guard** - a scanned page can't point SOC Box at your internal network. Every connection of a scan, from the browser and from the analyzers, goes through a small proxy inside SOC Box (`src/socbox/egress.py`). It refuses private / loopback / link-local / cloud-metadata addresses, also after a redirect or a DNS change. The async webhook `callback_url` is checked too.
+- **CAPTCHA viewer** - the noVNC viewer (port 6080) always has a password, by default a random one at every start.
 - **Rate limiting** - scan endpoints are capped per service token / client IP.
 - **XSS-safe reporting** - the analyst-facing report is rendered safely even when the scanned page's own content (filenames, page text, evidence) is hostile.
 - **Secure headers** - CSP, `X-Frame-Options`, `nosniff`, and `Referrer-Policy` on every response.
@@ -184,6 +228,8 @@ api_keys:
 | `scoring.blend` | `analyzer_weight`, `feed_weight` | Relative weight of analyzers vs. threat feeds (must sum to 1.0) |
 | `scoring.feed_weights` | `VirusTotal`, `Google Safe Browsing`, `AbuseIPDB` | Per-feed weight distribution for blended scoring |
 | `brands` | List of FQDNs | Brand names to check for impersonation/typosquatting |
+| `brand_domains` | Lists of domains per brand | Other domains that belong to the brand, so its real sign-in pages don't count as fake |
+| `brand_names` | Names per brand | How the brand writes its name, where that differs from the domain |
 | `suspicious_tlds` | List of TLDs | TLDs commonly used in phishing (e.g., `.xyz`, `.top`) |
 | `url_shorteners` | List of domains | Known URL shortener services |
 | `abused_hosting_domains` | List of domains | CDN/hosting platforms commonly abused for payload delivery |
@@ -226,6 +272,20 @@ socbox-feeds --source openphish --limit 30 --output urls.txt
 URLhaus requires a free abuse.ch Auth-Key (https://auth.abuse.ch) in
 `api_keys.urlhaus` (config/local.yaml) or the `URLHAUS_AUTH_KEY` env var. Output
 is one URL per line on stdout - treat it as live malicious infrastructure.
+
+### Live test
+
+`socbox-livetest` measures SOC Box against real pages: fresh phishing links from the
+[OpenPhish community feed](https://github.com/openphish/public_feed) (non-commercial use only),
+and 40 well-known sites that must not raise an alarm. It counts hits, misses and false alarms,
+and also what SOC Box would have said if no threat feed knew the page.
+
+```bash
+docker compose exec socbox socbox-livetest --phishing 30
+```
+
+The links are live. Run this in a virtual machine that can't reach the rest of your network and
+that you can throw away, not on your everyday PC. A scan opens each page in a real browser.
 
 ## API Endpoints
 
@@ -272,7 +332,7 @@ response includes the **final landing URL**. Each action accepts `{"url": ...}`
 | `POST` | `/api/v1/scan/async` | Queue a scan: `{url, callback_url?}` → `{job_id}`; POSTs the result to the callback on completion |
 | `GET`  | `/api/v1/scan/{job_id}` | Poll an async job's status/result |
 
-The machine **verdict** (Safe/Uncertain/Malicious) maps to a `suggested_disposition`
+The machine **verdict** (see [Verdicts](#verdicts)) maps to a `suggested_disposition`
 (TP / needs review / FP candidate); analysts confirm the real TP/BTP/FP, which
 persists (SQLite) for accuracy reporting. Completion webhooks are configured via
 `notifications.webhook_url` (per-request `callback_url` overrides).

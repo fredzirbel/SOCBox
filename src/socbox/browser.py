@@ -28,21 +28,22 @@ from playwright.sync_api import (
     BrowserContext,
     Page,
     Playwright,
+    ProxySettings,
     sync_playwright,
 )
 from playwright.sync_api import (
     TimeoutError as PlaywrightTimeout,
 )
 
-from socbox.dns_util import build_chromium_args
+from socbox import egress
 
 logger = logging.getLogger(__name__)
 
-# Realistic Chrome user-agent.
-USER_AGENT = (
+# Many attacks show up only for Windows visitors, so scans say they are one.
+_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/124.0.0.0 Safari/537.36"
+    "Chrome/{version}.0.0.0 Safari/537.36"
 )
 
 # Anti-detection init script injected into every browser context.
@@ -66,8 +67,8 @@ _INIT_SCRIPT = """
         Object.defineProperty(navigator, 'userAgentData', {
             get: () => ({
                 brands: [
-                    {brand: 'Chromium', version: '124'},
-                    {brand: 'Google Chrome', version: '124'},
+                    {brand: 'Chromium', version: '__VERSION__'},
+                    {brand: 'Google Chrome', version: '__VERSION__'},
                     {brand: 'Not-A.Brand', version: '99'}
                 ],
                 mobile: false,
@@ -78,10 +79,10 @@ _INIT_SCRIPT = """
                     model: '',
                     platform: 'Windows',
                     platformVersion: '15.0.0',
-                    uaFullVersion: '124.0.0.0',
+                    uaFullVersion: '__VERSION__.0.0.0',
                     fullVersionList: [
-                        {brand: 'Chromium', version: '124.0.0.0'},
-                        {brand: 'Google Chrome', version: '124.0.0.0'}
+                        {brand: 'Chromium', version: '__VERSION__.0.0.0'},
+                        {brand: 'Google Chrome', version: '__VERSION__.0.0.0'}
                     ]
                 })
             })
@@ -90,6 +91,21 @@ _INIT_SCRIPT = """
 
     window.chrome = {runtime: {}};
 """
+
+
+def _version(browser: Browser) -> str:
+    return browser.version.split(".")[0]
+
+
+def user_agent(browser: Browser) -> str:
+    """Return the browser line for scans, with the version that really runs."""
+    return _USER_AGENT.format(version=_version(browser))
+
+
+def init_script(browser: Browser) -> str:
+    """Return the script that makes a scan's pages see a Windows PC."""
+    return _INIT_SCRIPT.replace("__VERSION__", _version(browser))
+
 
 # Maximum time (ms) to wait for Cloudflare Turnstile to auto-solve.
 _TURNSTILE_TIMEOUT_MS = 15000
@@ -174,6 +190,16 @@ def is_human_present() -> bool:
     return _human_present()
 
 
+def captcha_was_solved() -> bool:
+    """Return True if an analyst solved a CAPTCHA during this scan."""
+    return getattr(_ctx_tls, "solved_page", None) is not None
+
+
+def captcha_stayed_closed() -> bool:
+    """Return True if an analyst was asked, but the site didn't open."""
+    return getattr(_ctx_tls, "gave_up", False)
+
+
 def get_solved_state() -> dict | None:
     """Return the clearance state captured after a CAPTCHA solve this scan, if any.
 
@@ -181,6 +207,14 @@ def get_solved_state() -> dict | None:
     can replay this so a gate solved earlier in the scan stays unlocked.
     """
     return getattr(_ctx_tls, "solved_state", None)
+
+# A page with more text than this, or with a field to fill in, can be read
+# without solving its CAPTCHA.
+GATE_TEXT_LENGTH = 600
+
+# After the solve, the page needs a moment to go on, or a click on its button.
+_AFTER_SOLVE_MS = 30_000
+_SETTLE_MS = 2000
 
 # Visible-iframe src signatures for CAPTCHA widgets. Includes the always-present
 # anchor/checkbox frame (so a plain "I'm not a robot" gate pauses too), not just
@@ -211,8 +245,10 @@ _ctx_tls = threading.local()
 
 
 def reset_solved_state() -> None:
-    """Clear any captured post-solve storage state (call at scan start)."""
+    """Forget everything about solved CAPTCHAs (call at scan start)."""
     _ctx_tls.solved_state = None
+    _ctx_tls.solved_page = None
+    _ctx_tls.gave_up = False
 
 
 def _stash_solved_state(page: Page) -> None:
@@ -241,7 +277,7 @@ def detect_interactive_captcha(page: Page) -> str:
     """
     sigs_json = json.dumps(_CAPTCHA_SIGNATURES)
     try:
-        return page.evaluate(f"""() => {{
+        found = page.evaluate(f"""() => {{
             const sigs = {sigs_json};
             const frames = Array.from(document.querySelectorAll('iframe'));
             for (const f of frames) {{
@@ -256,9 +292,40 @@ def detect_interactive_captcha(page: Page) -> str:
             }}
             return '';
         }}""") or ""
+        return found or _captcha_in_shadow_dom(page)
     except Exception as exc:
         logger.debug("Interactive CAPTCHA detection failed: %s", exc)
         return ""
+
+
+def _captcha_in_shadow_dom(page: Page) -> str:
+    """Find a widget that the page's own scripts can't see, as Turnstile's."""
+    for frame in getattr(page, "frames", [])[1:]:
+        for name, parts in _CAPTCHA_SIGNATURES.items():
+            if any(part in frame.url for part in parts):
+                box = frame.frame_element().bounding_box()
+                if box and box["width"] >= 50 and box["height"] >= 20:
+                    return name
+    return ""
+
+
+def _hides_the_page(page: Page) -> bool:
+    """Return True if the CAPTCHA is all there is: little text and nothing to fill in.
+
+    A CAPTCHA inside a sign-in or contact form only guards the button. The page
+    can be judged without it, so nobody has to solve it.
+    """
+    try:
+        return bool(page.evaluate(f"""() => {{
+            const types = ['text', 'email', 'password', 'tel', 'search'];
+            const field = Array.from(document.querySelectorAll('input')).some(
+                i => types.includes(i.type) && i.getBoundingClientRect().width > 0);
+            const text = document.body ? document.body.innerText : '';
+            return !field && text.length < {GATE_TEXT_LENGTH};
+        }}"""))
+    except Exception as exc:
+        logger.debug("Could not look behind the CAPTCHA: %s", exc)
+        return True
 
 
 def _captcha_token_present(page: Page) -> bool:
@@ -306,6 +373,58 @@ def _poll_for_solve(page: Page, timeout_ms: int) -> bool:
         page.wait_for_timeout(_CAPTCHA_POLL_MS)
         elapsed += _CAPTCHA_POLL_MS
     return False
+
+
+def _is_waiting_room(page: Page) -> bool:
+    """Is this Cloudflare's page in between, which shows no CAPTCHA while it decides?"""
+    try:
+        return page.title().strip().lower().startswith(("just a moment", "attention required"))
+    except Exception:  # the page is changing right now
+        return True
+
+
+def _document_id(page: Page) -> float:
+    """Return a number that changes with every new page, or 0 while it loads."""
+    try:
+        return float(page.evaluate("() => performance.timeOrigin"))
+    except Exception:
+        return 0.0
+
+
+def _wait_in_takeover(page: Page, timeout_ms: int) -> bool:
+    """Wait until the analyst has solved the CAPTCHA and the next page is there.
+
+    The solve and the next page are two steps. Cloudflare takes the CAPTCHA
+    away, thinks for some seconds, and only then opens the site. Other gates open the
+    next page at once, so that nobody sees the solved token.
+    """
+    gate = 0.0  # the page that showed the CAPTCHA
+    solved_at: int | None = None
+    elapsed = 0
+    while elapsed < timeout_ms:
+        there = bool(detect_interactive_captcha(page))
+        if there and not gate:
+            gate = _document_id(page)
+        if solved_at is None and (
+            _captcha_token_present(page) or (gate and not there)
+            # The scan's session can also be enough to get straight past the gate.
+            or (not gate and elapsed >= _AFTER_SOLVE_MS and not _hides_the_page(page))
+        ):
+            solved_at = elapsed
+        if solved_at is not None:
+            if there and not _captcha_token_present(page):
+                solved_at = None  # it only loaded again
+            elif elapsed - solved_at >= _AFTER_SOLVE_MS:
+                return True
+            elif not there and not _is_waiting_room(page) and (
+                _document_id(page) not in (0.0, gate) or not _hides_the_page(page)
+            ):
+                page.wait_for_timeout(_SETTLE_MS)
+                if not detect_interactive_captcha(page) and not _is_waiting_room(page):
+                    return True
+        page.wait_for_timeout(_CAPTCHA_POLL_MS)
+        elapsed += _CAPTCHA_POLL_MS
+    return solved_at is not None
 
 
 def wait_for_manual_captcha_solve(page: Page, provider: str) -> bool:
@@ -381,28 +500,27 @@ def _takeover_job(
 
     Runs on the dedicated takeover thread. Launches a headed browser on the X
     display, replays the scan's session so the gate matches, waits for the
-    analyst to solve, and returns the post-solve ``storage_state``.
+    analyst to solve, and returns the cookies (``state``) and the page behind the
+    gate (``url``, ``html``).
     """
     pw = None
     browser = None
     try:
         pw = sync_playwright().start()
-        browser = launch_browser(pw, url, interactive=True)
+        browser = launch_browser(pw, interactive=True)
 
         kwargs: dict = {
             # Let the page fill the maximized window so the analyst sees a large
             # browser in the noVNC viewer (rather than a small fixed viewport).
             "no_viewport": True,
             "ignore_https_errors": True,
-            "user_agent": USER_AGENT,
-            "locale": "en-US",
-            "timezone_id": "America/New_York",
         }
         if session_state:
             kwargs["storage_state"] = session_state
 
+        # A person sits in front of this one, so it doesn't pretend to be anything
+        # else. CAPTCHA providers turn away browsers that contradict themselves.
         context = browser.new_context(**kwargs)
-        context.add_init_script(_INIT_SCRIPT)
         page = context.new_page()
 
         try:
@@ -412,12 +530,16 @@ def _takeover_job(
             return None
 
         logger.info("Takeover: awaiting analyst solve of %s on %s", provider, url)
-        if not _poll_for_solve(page, timeout_ms):
+        if not _wait_in_takeover(page, timeout_ms):
             logger.warning("Takeover solve timed out for %s", url)
             return None
 
+        if _is_waiting_room(page):
+            logger.warning("Takeover: %s didn't let the browser in", url)
+            return None
+
         try:
-            return context.storage_state()
+            return {"state": context.storage_state(), "url": page.url, "html": page.content()}
         except Exception as exc:
             logger.debug("Takeover storage_state capture failed: %s", exc)
             return None
@@ -463,33 +585,50 @@ def remote_takeover_solve(
         _takeover_job, url, provider, session_state, timeout_ms,
     )
     try:
-        solved_state = future.result(timeout=(timeout_ms / 1000) + 60)
+        solved = future.result(timeout=(timeout_ms / 1000) + 60)
     except Exception as exc:
         logger.warning("Takeover solve failed for %s: %s", url, exc)
         return False
 
-    if solved_state:
-        _ctx_tls.solved_state = solved_state
+    if solved:
+        _ctx_tls.solved_state = solved["state"]
+        _ctx_tls.solved_page = (url, solved["url"], solved["html"])
         logger.info("Takeover solved - clearance captured for %s", url)
         return True
     return False
 
 
-def _replay_clearance_and_reload(page: Page, url: str) -> None:
-    """Inject the just-solved clearance into the live page and reload past the gate."""
+def _replay_clearance_and_reload(page: Page, url: str) -> bool:
+    """Bring the scan's own page past the solved gate. Return True if that worked.
+
+    A gate that sets a cookie opens for the scan too. Others accept a solution
+    only in the browser where it was solved: then the scan gets the page that
+    the analyst saw there.
+    """
     state = getattr(_ctx_tls, "solved_state", None)
     if not state:
-        return
+        return False
+    gate, final_url, html = getattr(_ctx_tls, "solved_page", None) or (url, url, "")
     try:
         cookies = state.get("cookies", []) if isinstance(state, dict) else []
         if cookies:
             page.context.add_cookies(cookies)
-        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        page.goto(
+            final_url if gate == url else url, wait_until="domcontentloaded", timeout=30000,
+        )
+        # The CAPTCHA's frame needs a moment to appear.
+        page.wait_for_timeout(_SETTLE_MS)
+        if not detect_interactive_captcha(page):
+            return True
+        if gate == url and html:
+            page.set_content(html, wait_until="domcontentloaded", timeout=15000)
+            return True
     except Exception as exc:
         logger.debug("Clearance replay/reload failed for %s: %s", url, exc)
+    return False
 
 
-def launch_browser(pw: Playwright, url: str, *, interactive: bool = False) -> Browser:
+def launch_browser(pw: Playwright, *, interactive: bool = False) -> Browser:
     """Launch a browser configured for phishing analysis.
 
     Uses the system-installed Chrome (headed) to get a real TLS fingerprint
@@ -502,19 +641,22 @@ def launch_browser(pw: Playwright, url: str, *, interactive: bool = False) -> Br
 
     Args:
         pw: An active Playwright instance from ``sync_playwright()``.
-        url: The URL that will be navigated to (used to build DNS args).
         interactive: When True, keep the browser window visible and on-screen
             for human-in-the-loop CAPTCHA solving.
 
     Returns:
         A launched Browser instance.
     """
-    base_args = build_chromium_args(url)
-    base_args.extend([
+    base_args = [
+        "--disable-blink-features=AutomationControlled",
         "--disable-features=SafeBrowsing,DnsOverHttps",
         "--disable-client-side-phishing-detection",
         "--safebrowsing-disable-download-protection",
-    ])
+        # Keep WebRTC from opening connections next to the proxy.
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    ]
+    # Every connection is checked there, see socbox.egress.
+    proxy: ProxySettings = {"server": egress.proxy_url()}
 
     if interactive:
         # Fill the virtual display so the live noVNC viewer shows a large,
@@ -537,6 +679,7 @@ def launch_browser(pw: Playwright, url: str, *, interactive: bool = False) -> Br
             headless=False,
             channel="chrome",
             args=chrome_args,
+            proxy=proxy,
         )
         logger.debug(
             "Launched system Chrome (headed, %s)",
@@ -551,6 +694,7 @@ def launch_browser(pw: Playwright, url: str, *, interactive: bool = False) -> Br
     browser = pw.chromium.launch(
         headless=not interactive,
         args=base_args,
+        proxy=proxy,
     )
     logger.debug(
         "Launched bundled Chromium (%s)",
@@ -576,7 +720,7 @@ def create_context(browser: Browser) -> BrowserContext:
     kwargs: dict = {
         "viewport": {"width": _VIEWPORT_WIDTH, "height": _VIEWPORT_HEIGHT},
         "ignore_https_errors": True,
-        "user_agent": USER_AGENT,
+        "user_agent": user_agent(browser),
         "locale": "en-US",
         "timezone_id": "America/New_York",
     }
@@ -586,7 +730,7 @@ def create_context(browser: Browser) -> BrowserContext:
         kwargs["storage_state"] = solved_state
 
     context = browser.new_context(**kwargs)
-    context.add_init_script(_INIT_SCRIPT)
+    context.add_init_script(init_script(browser))
     return context
 
 
@@ -671,6 +815,17 @@ def navigate_with_bypass(
     notifier = _get_action_notifier()
     if _interactive_mode() or _human_present() or notifier is not None:
         provider = detect_interactive_captcha(page)
+        if provider and not _hides_the_page(page):
+            provider = ""
+
+    # A scan opens the same page several times. Its CAPTCHA is solved once, and
+    # after a wait without a solution nobody is asked again.
+    if provider and _human_present():
+        solved_page = getattr(_ctx_tls, "solved_page", None)
+        if solved_page is not None and solved_page[0] == url:
+            return 200 if _replay_clearance_and_reload(page, url) else status
+        if getattr(_ctx_tls, "gave_up", False):
+            return status
 
     # Signal that a human is needed: the web layer turns this into an
     # action_required SSE event (desktop notification + noVNC view_url).
@@ -687,7 +842,12 @@ def navigate_with_bypass(
         wait_for_manual_captcha_solve(page, provider)
     elif provider and _human_present():
         if remote_takeover_solve(page, url, provider, _solve_timeout_ms()):
-            _replay_clearance_and_reload(page, url)
+            if _replay_clearance_and_reload(page, url):
+                status = 200
+        else:
+            _ctx_tls.gave_up = True
+        if notifier is not None:
+            notifier({"kind": "captcha_done", "provider": provider, "url": url})
 
     return status
 

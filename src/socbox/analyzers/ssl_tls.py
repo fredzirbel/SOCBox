@@ -13,6 +13,7 @@ import tldextract
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 
+from socbox import egress
 from socbox.analyzers.base import BaseAnalyzer
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding
 
@@ -131,7 +132,10 @@ class SSLTLSAnalyzer(BaseAnalyzer):
         context.verify_mode = ssl.CERT_NONE
 
         try:
-            with socket.create_connection((hostname, port), timeout=timeout) as sock:
+            address = egress.allowed_address(hostname)
+            if not address:
+                return None
+            with socket.create_connection((address, port), timeout=timeout) as sock:
                 with context.wrap_socket(sock, server_hostname=hostname) as ssock:
                     der = ssock.getpeercert(binary_form=True)
         except Exception:

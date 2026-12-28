@@ -51,6 +51,7 @@ exclude_dirs = ["tests"]
 socbox = "socbox.cli:main"
 socbox-web = "socbox.web.app:main"
 socbox-feeds = "socbox.feeds_import:main"
+socbox-livetest = "socbox.livetest:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

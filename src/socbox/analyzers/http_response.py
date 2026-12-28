@@ -8,8 +8,8 @@ from urllib.parse import urlparse
 import requests
 import tldextract
 
+from socbox import egress
 from socbox.analyzers.base import BaseAnalyzer
-from socbox.dns_util import request_with_doh_fallback
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding
 
 
@@ -91,7 +91,7 @@ class HTTPResponseAnalyzer(BaseAnalyzer):
             # stream=True so the (potentially hostile, unbounded) response body
             # is never downloaded - this analyzer only inspects headers, the
             # redirect history, and the final URL.
-            response = request_with_doh_fallback(
+            response = egress.request(
                 "GET",
                 url,
                 session=session,

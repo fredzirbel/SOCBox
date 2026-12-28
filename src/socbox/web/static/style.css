@@ -477,7 +477,8 @@ details[open] > .section-toggle::before {
     opacity: 0.8;
 }
 
-.score-safe              { background: #052e16; color: var(--green); }
+.score-nothing_found     { background: #0c2a4d; color: #7dd3fc; }
+.score-could_not_check   { background: #27272a; color: #d4d4d8; }
 .score-uncertain         { background: #422006; color: var(--yellow); }
 .score-malicious         { background: #450a0a; color: var(--red); }
 .score-malicious_download{ background: #450a0a; color: var(--red); }
@@ -493,7 +494,8 @@ details[open] > .section-toggle::before {
     text-align: center;
 }
 
-.rec-safe              { background: #052e16; border-left: 4px solid var(--green); color: var(--green); }
+.rec-nothing_found     { background: #0c2a4d; border-left: 4px solid #7dd3fc; color: #7dd3fc; }
+.rec-could_not_check   { background: #27272a; border-left: 4px solid #a1a1aa; color: #d4d4d8; }
 .rec-uncertain         { background: #422006; border-left: 4px solid var(--yellow); color: var(--yellow); }
 .rec-malicious         { background: #450a0a; border-left: 4px solid var(--red); color: var(--red); }
 .rec-malicious_download{ background: #450a0a; border-left: 4px solid var(--red); color: var(--red); }
@@ -510,7 +512,8 @@ details[open] > .section-toggle::before {
     text-transform: uppercase;
 }
 
-.badge-safe              { background: #052e16; color: var(--green); }
+.badge-nothing_found     { background: #0c2a4d; color: #7dd3fc; }
+.badge-could_not_check   { background: #27272a; color: #d4d4d8; }
 .badge-uncertain         { background: #422006; color: var(--yellow); }
 .badge-malicious         { background: #450a0a; color: var(--red); }
 .badge-malicious_download{ background: #450a0a; color: var(--red); }
@@ -1600,11 +1603,17 @@ main.container { animation: fadeUp .5s var(--transition-slow) both; }
    flags) into light tints with accessible dark text.
    ============================================================ */
 
-[data-theme="light"] .badge-safe,
-[data-theme="light"] .badge-status-completed,
-[data-theme="light"] .score-safe,
-[data-theme="light"] .rec-safe            { background: #dcfce7; color: #15803d; }
-[data-theme="light"] .rec-safe            { border-left-color: #16a34a; }
+[data-theme="light"] .badge-status-completed { background: #dcfce7; color: #15803d; }
+
+[data-theme="light"] .badge-nothing_found,
+[data-theme="light"] .score-nothing_found,
+[data-theme="light"] .rec-nothing_found   { background: #e0f2fe; color: #075985; }
+[data-theme="light"] .rec-nothing_found   { border-left-color: #0284c7; }
+
+[data-theme="light"] .badge-could_not_check,
+[data-theme="light"] .score-could_not_check,
+[data-theme="light"] .rec-could_not_check { background: #e4e4e7; color: #3f3f46; }
+[data-theme="light"] .rec-could_not_check { border-left-color: #71717a; }
 
 [data-theme="light"] .badge-uncertain,
 [data-theme="light"] .score-uncertain,

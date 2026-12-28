@@ -289,7 +289,8 @@ def verify_auth_or_exit(config: dict[str, Any]) -> None:
             logger.critical(
                 "auth.mode=oidc but missing required config: %s - refusing to start. "
                 "Set them via env (SOCBOX_OIDC_CLIENT_SECRET, SOCBOX_SESSION_SECRET, …) "
-                "or use SOCBOX_AUTH_DEV=1 for local testing.",
+                "or, on your own computer, start it without sign-in: "
+                "docker run -p 127.0.0.1:8080:8000 -e SOCBOX_AUTH_DEV=1 ...",
                 ", ".join(missing),
             )
             sys.exit(1)

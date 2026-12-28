@@ -6,12 +6,9 @@ request oracle: an attacker could point it at internal services or the cloud
 metadata endpoint (169.254.169.254). ``target_block_reason`` resolves the
 target host and refuses anything that lands on a non-public address.
 
-The check runs at scan submission, before any analyzer or the browser starts,
-so it covers every fetch path at once.
-
-Residual risk: DNS rebinding (the host could resolve to a public IP at check
-time and an internal one at connect time). The durable fix is per-connection IP
-pinning / an egress proxy (roadmap); this guard closes the common case.
+The check runs at scan submission, so that the analyst gets a clear answer
+right away. ``socbox.egress`` then repeats it for every single connection of the
+scan, which covers redirects, page resources and names that change their address.
 """
 
 from __future__ import annotations
@@ -19,25 +16,9 @@ from __future__ import annotations
 import ipaddress
 from urllib.parse import urlparse
 
-from socbox.dns_util import resolve_host
+from socbox.dns_util import is_public_ip, resolve_host
 
 _ALLOWED_SCHEMES = ("http", "https")
-
-
-def _ip_is_non_public(ip_str: str) -> bool:
-    """Return True if *ip_str* is private / loopback / link-local / etc."""
-    try:
-        ip = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    return bool(
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local      # incl. cloud metadata 169.254.169.254
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
 
 
 def target_block_reason(
@@ -85,6 +66,6 @@ def target_block_reason(
         candidate_ips = [ip]
 
     for ip_str in candidate_ips:
-        if _ip_is_non_public(ip_str):
+        if not is_public_ip(ip_str):
             return f"target resolves to a non-public address ({ip_str})"
     return None
