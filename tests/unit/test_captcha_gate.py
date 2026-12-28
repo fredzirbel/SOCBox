@@ -26,12 +26,16 @@ SHADOW = GATE.replace(
     document.getElementById("w").attachShadow({mode: "closed"}).append(frame);
     </script>""",
 )
+# Cloudflare shows a page without a CAPTCHA while it decides.
+WAITING = """<title>Just a moment...</title><p>Verifying you are human.</p>
+<script>setTimeout(() => { if (%s) location.replace("/once?in=1"); }, 4000);</script>"""
 BEHIND = "<title>PayPal</title><h1>PayPal</h1><form><input type='password'></form>"
 FORM = "<title>Contact</title><form><input type='text'></form>" + GATE
 
 
 class _Site(BaseHTTPRequestHandler):
-    """/cookie remembers a solved gate, /once and /shadow don't, /form only guards its button."""
+    """/cookie remembers a solved gate, /once and /shadow don't, /form only guards its button,
+    /slow and /refused have a waiting room after the CAPTCHA."""
 
     def _send(self, html: str, cookie: bool = False) -> None:
         self.send_response(200)
@@ -44,6 +48,8 @@ class _Site(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if "anchor" in self.path:
             self._send("I'm not a robot")
+        elif self.path == "/once?in=1":
+            self._send(BEHIND)
         elif self.path == "/form":
             self._send(FORM)
         else:
@@ -52,7 +58,10 @@ class _Site(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        self._send(BEHIND, cookie=self.path == "/cookie")
+        if self.path in ("/slow", "/refused"):
+            self._send(WAITING % ("true" if self.path == "/slow" else "false"))
+        else:
+            self._send(BEHIND, cookie=self.path == "/cookie")
 
     def log_message(self, *args) -> None:
         pass
@@ -81,12 +90,14 @@ def scan(monkeypatch):
         asked.append(page.url)
         if not analyst["solves"]:
             return False
-        page.evaluate("document.querySelector('textarea').value = 'x'.repeat(40)")
-        page.click("button")
+        page.evaluate("""() => { setTimeout(() => {
+            document.querySelector('textarea').value = 'x'.repeat(40);
+            document.querySelector('button').click();
+        }, 1500); }""")
         return wait(page, timeout_ms)
 
     monkeypatch.setattr(browser, "_wait_in_takeover", solve)
-    monkeypatch.setattr(browser, "_AFTER_SOLVE_MS", 3000)
+    monkeypatch.setattr(browser, "_AFTER_SOLVE_MS", 8000)
     monkeypatch.setattr(browser, "_simulate_human_behavior", lambda page: None)
     events: list[str] = []
 
@@ -95,7 +106,7 @@ def scan(monkeypatch):
         titles = []
         browser.reset_solved_state()
         browser.set_human_present(True)
-        browser.set_solve_timeout_ms(10_000)
+        browser.set_solve_timeout_ms(20_000)
         browser.set_action_notifier(lambda info: events.append(info["kind"]))
         with sync_playwright() as pw:
             try:
@@ -119,12 +130,19 @@ def scan(monkeypatch):
     site.shutdown()
 
 
-@pytest.mark.parametrize("path", ["/cookie", "/once", "/shadow"])
+@pytest.mark.parametrize("path", ["/cookie", "/once", "/shadow", "/slow"])
 def test_one_solve_opens_the_page_for_the_whole_scan(scan, path) -> None:
     titles, asked, events = scan(path)
     assert titles == ["PayPal", "PayPal"]
     assert len(asked) == 1
     assert events == ["captcha", "captcha_done"]
+
+
+def test_a_site_that_refuses_the_browser_is_not_a_solved_page(scan) -> None:
+    titles, asked, _ = scan("/refused")
+    assert titles == ["One moment", "One moment"]
+    assert len(asked) == 1
+    assert not browser.captcha_was_solved()
 
 
 def test_nobody_is_asked_again_after_a_wait_without_a_solution(scan) -> None:

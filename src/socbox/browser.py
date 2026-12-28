@@ -175,6 +175,11 @@ def is_human_present() -> bool:
     return _human_present()
 
 
+def captcha_was_solved() -> bool:
+    """Return True if an analyst solved a CAPTCHA during this scan."""
+    return getattr(_ctx_tls, "solved_page", None) is not None
+
+
 def get_solved_state() -> dict | None:
     """Return the clearance state captured after a CAPTCHA solve this scan, if any.
 
@@ -350,31 +355,53 @@ def _poll_for_solve(page: Page, timeout_ms: int) -> bool:
     return False
 
 
-def _wait_in_takeover(page: Page, timeout_ms: int) -> bool:
-    """Wait until the analyst has solved the CAPTCHA and the page has gone on.
+def _is_waiting_room(page: Page) -> bool:
+    """Is this Cloudflare's page in between, which shows no CAPTCHA while it decides?"""
+    try:
+        return page.title().strip().lower().startswith(("just a moment", "attention required"))
+    except Exception:  # the page is changing right now
+        return True
 
-    Many gates open the next page the moment they are solved, so the solved
-    token can be gone before anybody sees it. That's why a gate that was there
-    and has disappeared counts as solved too.
+
+def _document_id(page: Page) -> float:
+    """Return a number that changes with every new page, or 0 while it loads."""
+    try:
+        return float(page.evaluate("() => performance.timeOrigin"))
+    except Exception:
+        return 0.0
+
+
+def _wait_in_takeover(page: Page, timeout_ms: int) -> bool:
+    """Wait until the analyst has solved the CAPTCHA and the next page is there.
+
+    The solve and the next page are two steps. Cloudflare takes the CAPTCHA
+    away, thinks for some seconds, and only then opens the site. Other gates open the
+    next page at once, so that nobody sees the solved token.
     """
-    seen = False
-    elapsed = 0
+    gate = 0.0  # the page that showed the CAPTCHA
     solved_at: int | None = None
+    elapsed = 0
     while elapsed < timeout_ms:
         there = bool(detect_interactive_captcha(page))
-        seen = seen or there
-        if seen and not there:
-            page.wait_for_timeout(_SETTLE_MS)
-            # It can also be gone for a moment only, while it loads again.
-            if not detect_interactive_captcha(page):
-                return True
-        # The scan's session can also be enough to get straight past the gate.
-        if not seen and elapsed >= _AFTER_SOLVE_MS and not _hides_the_page(page):
-            return True
-        if solved_at is None and _captcha_token_present(page):
+        if there and not gate:
+            gate = _document_id(page)
+        if solved_at is None and (
+            _captcha_token_present(page) or (gate and not there)
+            # The scan's session can also be enough to get straight past the gate.
+            or (not gate and elapsed >= _AFTER_SOLVE_MS and not _hides_the_page(page))
+        ):
             solved_at = elapsed
-        if solved_at is not None and elapsed - solved_at >= _AFTER_SOLVE_MS:
-            return True
+        if solved_at is not None:
+            if there and not _captcha_token_present(page):
+                solved_at = None  # it only loaded again
+            elif elapsed - solved_at >= _AFTER_SOLVE_MS:
+                return True
+            elif not there and not _is_waiting_room(page) and (
+                _document_id(page) not in (0.0, gate) or not _hides_the_page(page)
+            ):
+                page.wait_for_timeout(_SETTLE_MS)
+                if not detect_interactive_captcha(page) and not _is_waiting_room(page):
+                    return True
         page.wait_for_timeout(_CAPTCHA_POLL_MS)
         elapsed += _CAPTCHA_POLL_MS
     return solved_at is not None
@@ -487,6 +514,10 @@ def _takeover_job(
         logger.info("Takeover: awaiting analyst solve of %s on %s", provider, url)
         if not _wait_in_takeover(page, timeout_ms):
             logger.warning("Takeover solve timed out for %s", url)
+            return None
+
+        if _is_waiting_room(page):
+            logger.warning("Takeover: %s didn't let the browser in", url)
             return None
 
         try:

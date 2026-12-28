@@ -152,10 +152,6 @@ def _inject_url_banner(page: Page, final_url: str, original_url: str) -> None:
         final_url: The URL the page actually landed on.
         original_url: The URL that was originally requested.
     """
-    # Escape quotes for safe JS injection
-    final_escaped = final_url.replace("\\", "\\\\").replace("'", "\\'")
-    original_escaped = original_url.replace("\\", "\\\\").replace("'", "\\'")
-
     # Treat trivial redirects (http→https upgrade, bare↔www) as non-redirects
     from socbox.analyzers.http_response import _is_trivial_redirect
 
@@ -163,57 +159,39 @@ def _inject_url_banner(page: Page, final_url: str, original_url: str) -> None:
     if redirected and _is_trivial_redirect(original_url, final_url):
         redirected = False
 
-    redirect_line = ""
-    if redirected:
-        redirect_line = (
-            f"<div style='font-size:13px;color:#ff6b6b;margin-top:2px;'>"
-            f"Redirected from: {original_escaped}</div>"
+    # The addresses go in as text, never as HTML or script: attackers write them.
+    # Some sites also refuse innerHTML (Trusted Types).
+    try:
+        page.evaluate(
+            """([address, from]) => {
+            const box = (parent, css, text) => {
+                const el = document.createElement('div');
+                el.style.cssText = css;
+                if (text) el.textContent = text;
+                parent.append(el);
+                return el;
+            };
+            const banner = document.createElement('div');
+            banner.id = 'socbox-url-banner';
+            banner.style.cssText = `position: relative; width: 100%; background: #2d2d2d;
+                color: #e0e0e0; font: 16px 'Segoe UI', Consolas, monospace; padding: 8px 16px;
+                box-sizing: border-box; z-index: 999999; border-bottom: 2px solid #444;`;
+            const row = box(banner, 'display: flex; align-items: center; gap: 8px;');
+            box(row, `background: #c0392b; color: white; font-size: 10px; font-weight: bold;
+                padding: 2px 6px; border-radius: 3px;`, 'SOC Box');
+            box(row, `background: #3d3d3d; padding: 4px 12px; border-radius: 4px; flex: 1;
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap;`, address);
+            if (from) {
+                box(banner, 'font-size: 13px; color: #ff6b6b; margin-top: 2px;',
+                    'Redirected from: ' + from);
+            }
+            document.body.prepend(banner);
+        }""",
+            [final_url, original_url if redirected else ""],
         )
-
-    page.evaluate(f"""() => {{
-        const banner = document.createElement('div');
-        banner.id = 'socbox-url-banner';
-        banner.innerHTML = `
-            <div style="
-                position: relative;
-                top: 0;
-                left: 0;
-                width: 100%;
-                background: #2d2d2d;
-                color: #e0e0e0;
-                font-family: 'Segoe UI', Consolas, monospace;
-                font-size: 16px;
-                padding: 8px 16px;
-                box-sizing: border-box;
-                z-index: 999999;
-                border-bottom: 2px solid #444;
-                display: flex;
-                flex-direction: column;
-            ">
-                <div style="display:flex;align-items:center;gap:8px;">
-                    <span style="
-                        background: #c0392b;
-                        color: white;
-                        font-size: 10px;
-                        font-weight: bold;
-                        padding: 2px 6px;
-                        border-radius: 3px;
-                    ">SOC Box</span>
-                    <span style="
-                        background: #3d3d3d;
-                        padding: 4px 12px;
-                        border-radius: 4px;
-                        flex: 1;
-                        overflow: hidden;
-                        text-overflow: ellipsis;
-                        white-space: nowrap;
-                    ">{final_escaped}</span>
-                </div>
-                {redirect_line}
-            </div>
-        `;
-        document.body.insertBefore(banner, document.body.firstChild);
-    }}""")
+    except Exception as exc:
+        # A picture without the banner is better than none.
+        logger.warning("No URL banner on %s: %s", final_url, exc)
 
 
 def _annotate_suspicious_elements(page: object) -> int:
@@ -309,7 +287,7 @@ def _annotate_suspicious_elements(page: object) -> int:
         const clickableElements = [];
         while (walker.nextNode()) {{
             const node = walker.currentNode;
-            const tag = node.tagName.toLowerCase();
+            const tag = String(node.tagName).toLowerCase();
             // Only check interactive/visible elements and headings
             const interactiveTags = ['a', 'button', 'div', 'span',
                 'p', 'h1', 'h2', 'h3', 'h4', 'li', 'label'];
@@ -513,7 +491,7 @@ def capture_multi_screenshots(
                         if (matchedText && !seen.has(el)) {{
                             seen.add(el);
                             // Build a unique selector path for this element
-                            let path = el.tagName.toLowerCase();
+                            let path = String(el.tagName).toLowerCase();
                             if (el.id) path += '#' + el.id;
                             else if (el.className && typeof el.className === 'string')
                                 path += '.' + el.className.split(/\\s+/).filter(Boolean).join('.');
@@ -535,7 +513,7 @@ def capture_multi_screenshots(
             );
             while (walker.nextNode()) {{
                 const node = walker.currentNode;
-                const tag = node.tagName.toLowerCase();
+                const tag = String(node.tagName).toLowerCase();
                 if (!['a', 'button', 'div', 'span', 'input'].includes(tag)) continue;
                 if (seen.has(node)) continue;
 
@@ -608,7 +586,7 @@ def capture_multi_screenshots(
                     );
                     while (walker.nextNode()) {{
                         const node = walker.currentNode;
-                        const tag = node.tagName.toLowerCase();
+                        const tag = String(node.tagName).toLowerCase();
                         if (!['a', 'button', 'div', 'span', 'input'].includes(tag)) continue;
                         const rect = node.getBoundingClientRect();
                         if (rect.width === 0 || rect.height === 0) continue;

@@ -16,7 +16,7 @@ from bs4 import BeautifulSoup
 
 from socbox import egress
 from socbox.analyzers.base import BaseAnalyzer
-from socbox.browser import GATE_TEXT_LENGTH
+from socbox.browser import GATE_TEXT_LENGTH, captcha_was_solved
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding, PageFacts
 
 logger = logging.getLogger(__name__)
@@ -369,6 +369,8 @@ class PageContentAnalyzer(BaseAnalyzer):
             not has_field and len(facts.text) < GATE_TEXT_LENGTH
             and any(m in scripts for m in _CAPTCHA_MARKERS)
         ):
+            if captcha_was_solved():
+                return "The CAPTCHA was solved, but no other page came after it."
             return "A CAPTCHA hides the page."
         if len(facts.text) < 20 and soup.find(["input", "img", "canvas", "video", "svg"]) is None:
             return "The page is empty."
