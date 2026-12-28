@@ -467,15 +467,16 @@ class PageContentAnalyzer(BaseAnalyzer):
 
     def _brand_address(self, brand: str, hostname: str, config: dict[str, Any]) -> str:
         """Say how the address uses the brand's name: "copy", "part" or ""."""
-        site = tldextract.extract(hostname)
+        domain = tldextract.extract(hostname).domain
         # Every page on github.io has "github" in its address. Only the rest counts.
         for host in config.get("free_hosts", []) or []:
-            hostname = hostname.removesuffix("." + host)
+            if hostname.endswith("." + host):
+                hostname, domain = hostname.removesuffix("." + host), ""
         for brand_fqdn in config.get("brands", []):
             key, names = self._brand_names(brand_fqdn, config)
             if names[0] != brand:
                 continue
-            if unmask(site.domain) == unmask(key):
+            if unmask(domain) == unmask(key):
                 return "copy"
             if len(key) >= 5 and unmask(key) in unmask(hostname.replace("-", "")):
                 return "part"
