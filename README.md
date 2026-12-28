@@ -54,13 +54,23 @@ For full threat feed integration:
 ```bash
 git clone https://github.com/fredzirbel/SOCBox.git
 cd SOCBox
-cp config/default.yaml config/local.yaml
 ```
 
-Edit `config/local.yaml` with your API keys, then:
+Put the keys that you have into a file named `.env` in this folder. Git ignores it.
+
+```ini
+VIRUSTOTAL_API_KEY=your_key
+GOOGLE_SAFEBROWSING_API_KEY=your_key
+ABUSEIPDB_API_KEY=your_key
+SOCBOX_CAPTCHA_VIEWER=1
+```
+
+`SOCBOX_CAPTCHA_VIEWER=1` is optional: a scan that meets a CAPTCHA waits until you solve it.
+Then start it, and check that the keys work:
 
 ```bash
-docker compose up --build
+docker compose up --build -d
+docker compose exec socbox socbox-livetest --check-keys
 ```
 
 Compose also listens on your own computer only and starts without a sign-in.
@@ -258,6 +268,19 @@ socbox-feeds --source openphish --limit 30 --output urls.txt
 URLhaus requires a free abuse.ch Auth-Key (https://auth.abuse.ch) in
 `api_keys.urlhaus` (config/local.yaml) or the `URLHAUS_AUTH_KEY` env var. Output
 is one URL per line on stdout - treat it as live malicious infrastructure.
+
+### Live test
+
+`socbox-livetest` measures SOC Box against real pages: fresh phishing links from the
+[OpenPhish community feed](https://github.com/openphish/public_feed) (non-commercial use only),
+and 20 well-known sites that must not raise an alarm. It counts hits, misses and false alarms.
+
+```bash
+docker compose exec socbox socbox-livetest --phishing 30
+```
+
+The links are live. Run this in a virtual machine that can't reach the rest of your network and
+that you can throw away, not on your everyday PC. A scan opens each page in a real browser.
 
 ## API Endpoints
 

@@ -42,6 +42,7 @@ class GoogleSafeBrowsingFeed(BaseFeed):
         """
         self.api_key = api_key
         self.timeout = timeout
+        self._error_status = 0
 
     # ------------------------------------------------------------------
     # URL variant helpers
@@ -166,6 +167,7 @@ class GoogleSafeBrowsingFeed(BaseFeed):
             timeout=self.timeout,
         )
         if resp.status_code != 200:
+            self._error_status = resp.status_code
             return None
 
         matches = resp.json().get("matches", [])
@@ -210,6 +212,7 @@ class GoogleSafeBrowsingFeed(BaseFeed):
             timeout=self.timeout,
         )
         if resp.status_code != 200:
+            self._error_status = resp.status_code
             return None
 
         matches = resp.json().get("matches", [])
@@ -243,6 +246,7 @@ class GoogleSafeBrowsingFeed(BaseFeed):
         """
         try:
             # 1) Lookup API (exact URL match)
+            self._error_status = 0
             result = self._lookup_api(url)
             if result is not None:
                 return result
@@ -251,6 +255,14 @@ class GoogleSafeBrowsingFeed(BaseFeed):
             result = self._hash_api(url)
             if result is not None:
                 return result
+
+            # A refused key or a used-up quota is not "Google doesn't know it".
+            if self._error_status:
+                return FeedResult(
+                    feed_name=self.name,
+                    matched=False,
+                    details=f"API returned status {self._error_status}",
+                )
 
             return FeedResult(
                 feed_name=self.name,
@@ -262,5 +274,6 @@ class GoogleSafeBrowsingFeed(BaseFeed):
             return FeedResult(
                 feed_name=self.name,
                 matched=False,
-                details=f"Request failed: {e}",
+                # The key is part of the address, and errors quote the address.
+                details=f"Request failed: {e}".replace(self.api_key, "***"),
             )

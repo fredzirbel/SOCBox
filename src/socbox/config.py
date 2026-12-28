@@ -191,6 +191,11 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     if vnc_password:
         config.setdefault("interactive", {})["vnc_password"] = vnc_password
 
+    # SOCBOX_CAPTCHA_VIEWER=1 lets an analyst solve a CAPTCHA during a scan.
+    viewer = os.getenv("SOCBOX_CAPTCHA_VIEWER", "").strip().lower()
+    if viewer:
+        config.setdefault("interactive", {})["enabled"] = viewer in ("1", "true", "yes")
+
     _overlay_auth_secrets(config)
     _validate_scoring_config(config)
 

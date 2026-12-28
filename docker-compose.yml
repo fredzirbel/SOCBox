@@ -3,16 +3,14 @@
 # =============================================================================
 #
 # Quick start:
-#   1. Copy your API keys:  cp config/default.yaml config/local.yaml
-#      Edit config/local.yaml with your VirusTotal, Google Safe Browsing, etc. keys
+#   1. Optional: put your API keys into a file named .env next to this one
+#      (see "Docker Compose" in the README)
 #
 #   2. Run:  docker compose up --build
 #
 #   3. Open:  http://localhost:8080
 #      (host port 8080 -> container 8000; 8080 avoids the Windows/WinNAT
 #       reserved-port range that can block 8000)
-#
-# Alternatively, pass API keys as environment variables (see below).
 # =============================================================================
 
 services:
@@ -29,6 +27,14 @@ services:
       - "${SOCBOX_BIND:-127.0.0.1}:6080:6080"
 
     environment:
+      # API keys from .env. A feed without a key is skipped.
+      - VIRUSTOTAL_API_KEY=${VIRUSTOTAL_API_KEY:-}
+      - GOOGLE_SAFEBROWSING_API_KEY=${GOOGLE_SAFEBROWSING_API_KEY:-}
+      - ABUSEIPDB_API_KEY=${ABUSEIPDB_API_KEY:-}
+      - IPINFO_API_KEY=${IPINFO_API_KEY:-}
+      - URLHAUS_API_KEY=${URLHAUS_API_KEY:-}
+      # 1 = a scan that meets a CAPTCHA waits for you to solve it
+      - SOCBOX_CAPTCHA_VIEWER=${SOCBOX_CAPTCHA_VIEWER:-0}
       # Password of the noVNC session. Empty = a random one at every start.
       # The app puts it into the viewer link by itself.
       - VNC_PASSWORD=${VNC_PASSWORD:-}
@@ -53,16 +59,11 @@ services:
       - 8.8.8.8
 
     volumes:
-      # Mount local API key config (create from default.yaml, gitignored)
-      - ./config/local.yaml:/app/config/local.yaml:ro
+      # Settings: default.yaml, and your own config/local.yaml if there is one
+      - ./config:/app/config:ro
       # Persist screenshots across container restarts
       - ./screenshots:/app/screenshots
-
-    # Optional: pass API keys via environment variables instead of local.yaml
-    # Uncomment and fill in the keys you have:
-    # environment:
-    #   - VIRUSTOTAL_API_KEY=your_key_here
-    #   - GOOGLE_SAFEBROWSING_API_KEY=your_key_here
-    #   - ABUSEIPDB_API_KEY=your_key_here
+      # Results of socbox-livetest (gitignored, they name live phishing links)
+      - ./livetest-results:/app/livetest-results
 
     restart: unless-stopped
