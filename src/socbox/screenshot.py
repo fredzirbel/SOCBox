@@ -210,7 +210,7 @@ def _annotate_suspicious_elements(page: object) -> int:
     selectors_json = json.dumps(_SUSPICIOUS_SELECTORS)
     patterns_json = json.dumps(_SUSPICIOUS_TEXT_PATTERNS)
 
-    count = page.evaluate(f"""() => {{
+    script = f"""() => {{
         const selectors = {selectors_json};
         const textPatterns = {patterns_json};
         let annotationCount = 0;
@@ -333,9 +333,13 @@ def _annotate_suspicious_elements(page: object) -> int:
         }}
 
         return annotationCount;
-    }}""")
-
-    return count or 0
+    }}"""
+    try:
+        return page.evaluate(script) or 0
+    except Exception as exc:
+        # Some sites switch off eval, which this needs. The picture matters more.
+        logger.warning("No marks on the screenshot: %s", exc)
+        return 0
 
 
 # ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import os
 import pytest
 from playwright.sync_api import sync_playwright
 
-from socbox.screenshot import _inject_url_banner
+from socbox.screenshot import _annotate_suspicious_elements, _inject_url_banner
 
 STRICT = (
     '<meta http-equiv="Content-Security-Policy" '
@@ -35,3 +35,12 @@ def test_the_banner_shows_any_address_as_text(html) -> None:
         assert page.title() == ""
         assert page.locator("#socbox-url-banner b").count() == 0
         shown.close()
+
+
+def test_a_site_without_eval_still_gets_a_picture() -> None:
+    class _Page:
+        def evaluate(self, *args):
+            raise RuntimeError("eval is disabled")
+
+    _inject_url_banner(_Page(), "https://a.test/", "https://a.test/")
+    assert _annotate_suspicious_elements(_Page()) == 0
