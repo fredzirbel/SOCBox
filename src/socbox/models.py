@@ -9,7 +9,8 @@ from enum import Enum
 class RiskCategory(Enum):
     """Overall risk classification for a scanned URL."""
 
-    SAFE = "Safe"
+    NOTHING_FOUND = "Nothing Found"
+    COULD_NOT_CHECK = "Could Not Check"
     UNCERTAIN = "Uncertain"
     MALICIOUS = "Malicious"
     MALICIOUS_DOWNLOAD = "Malicious File Download"
@@ -91,6 +92,21 @@ class ThreatClassification:
     attack_name: str  # ATT&CK technique name, e.g. "Malicious Copy and Paste"
     severity: str  # "info", "low", "medium", "high", "critical"
     evidence: list[str] = field(default_factory=list)  # what triggered it
+
+
+@dataclass
+class PageFacts:
+    """What the page analysis saw, as plain facts for the verdict."""
+
+    problem: str = "The page could not be opened."  # why the page can't be judged, "" if it can
+    host: str = ""  # host of the page that was finally shown
+    text: str = ""
+    scripts: list[str] = field(default_factory=list)
+    brand: str = ""  # known brand that the page names on a domain that isn't the brand's
+    asks_password: bool = False
+    form_target: str = ""  # other domain that a password form sends to
+    program_link: str = ""  # name of a program that the page offers for download
+    blocked_as: str = ""  # a security provider's warning shown in place of the page
 
 
 @dataclass

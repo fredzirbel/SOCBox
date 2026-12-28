@@ -105,32 +105,32 @@ def _has_offscreen(args) -> bool:
 
 
 def test_default_launch_is_offscreen(monkeypatch) -> None:
-    monkeypatch.setattr(browser, "build_chromium_args", lambda url: [])
+    monkeypatch.setattr(browser.egress, "proxy_url", lambda: "http://127.0.0.1:1")
     pw = _FakePW()
-    browser.launch_browser(pw, "https://x.test")
+    browser.launch_browser(pw)
     assert _has_offscreen(pw.chromium.calls[0]["args"])
 
 
 def test_interactive_launch_is_onscreen(monkeypatch) -> None:
-    monkeypatch.setattr(browser, "build_chromium_args", lambda url: [])
+    monkeypatch.setattr(browser.egress, "proxy_url", lambda: "http://127.0.0.1:1")
     pw = _FakePW()
-    browser.launch_browser(pw, "https://x.test", interactive=True)
+    browser.launch_browser(pw, interactive=True)
     assert not _has_offscreen(pw.chromium.calls[0]["args"])
 
 
 def test_interactive_fallback_is_headed(monkeypatch) -> None:
     """When system Chrome is unavailable, the bundled fallback must be headed
     in interactive mode so the operator can see the challenge."""
-    monkeypatch.setattr(browser, "build_chromium_args", lambda url: [])
+    monkeypatch.setattr(browser.egress, "proxy_url", lambda: "http://127.0.0.1:1")
     pw = _FakePW(fail_channel=True)
-    browser.launch_browser(pw, "https://x.test", interactive=True)
+    browser.launch_browser(pw, interactive=True)
     assert pw.chromium.calls[-1]["headless"] is False
 
 
 def test_default_fallback_is_headless(monkeypatch) -> None:
-    monkeypatch.setattr(browser, "build_chromium_args", lambda url: [])
+    monkeypatch.setattr(browser.egress, "proxy_url", lambda: "http://127.0.0.1:1")
     pw = _FakePW(fail_channel=True)
-    browser.launch_browser(pw, "https://x.test")
+    browser.launch_browser(pw)
     assert pw.chromium.calls[-1]["headless"] is True
 
 

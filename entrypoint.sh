@@ -8,8 +8,9 @@
 # stream the headed detonation browser into an analyst's tab.
 #
 # SECURITY: the noVNC gateway is a live, controllable browser on malicious
-# pages. x11vnc binds to localhost and only the noVNC port is published; set
-# VNC_PASSWORD and keep this endpoint behind API auth / SSO (item #6) or a VPN.
+# pages. x11vnc binds to localhost and always wants a password: VNC_PASSWORD, or
+# a random one at every start. The app puts it into the viewer link. Keep port
+# 6080 on this computer or behind a VPN.
 # =============================================================================
 set -euo pipefail
 
@@ -35,15 +36,12 @@ for _ in $(seq 1 50); do
 done
 
 # --- VNC server: export the display, localhost-only --------------------------
-vnc_args=(-display "${DISPLAY_NUM}" -forever -shared -localhost -bg -quiet -noxdamage)
-if [ -n "${VNC_PASSWORD:-}" ]; then
-    mkdir -p /run/socbox
-    x11vnc -storepasswd "${VNC_PASSWORD}" /run/socbox/vncpass >/dev/null 2>&1
-    vnc_args+=(-rfbauth /run/socbox/vncpass)
-else
-    echo "[entrypoint] WARNING: VNC_PASSWORD unset - starting x11vnc with no password" >&2
-    vnc_args+=(-nopw)
-fi
+# VNC only looks at the first 8 characters of a password.
+export VNC_PASSWORD="${VNC_PASSWORD:-$(python -c 'import secrets; print(secrets.token_hex(4))')}"
+mkdir -p /run/socbox
+x11vnc -storepasswd "${VNC_PASSWORD}" /run/socbox/vncpass >/dev/null 2>&1
+vnc_args=(-display "${DISPLAY_NUM}" -forever -shared -localhost -bg -quiet -noxdamage
+    -rfbauth /run/socbox/vncpass)
 x11vnc "${vnc_args[@]}"
 
 # --- noVNC web gateway: ws bridge :6080 <-> VNC :5900, serving the client -----

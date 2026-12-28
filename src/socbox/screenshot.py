@@ -100,7 +100,7 @@ def capture_screenshot(
     try:
         if own_browser:
             pw_ctx = sync_playwright().start()
-            browser = launch_browser(pw_ctx, url)
+            browser = launch_browser(pw_ctx)
 
         context = create_context(browser)
         page = context.new_page()
@@ -447,7 +447,7 @@ def capture_multi_screenshots(
     try:
         if own_browser:
             pw_ctx = sync_playwright().start()
-            browser = launch_browser(pw_ctx, url)
+            browser = launch_browser(pw_ctx)
 
         context = create_context(browser)
         page = context.new_page()

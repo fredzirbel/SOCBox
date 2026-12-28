@@ -38,7 +38,7 @@
             style="display:block;width:100%;aspect-ratio:16/9;max-height:84vh;border:1px solid var(--border,#333);border-radius:6px;background:#000;"></iframe>
 </section>
 
-<!-- Recommendation (hidden until score arrives) -->
+<!-- Reason for the verdict (hidden until the score arrives) -->
 <section class="recommendation rec-pending" id="recommendation" style="display:none;">
     <p id="recommendation-text"></p>
 </section>
@@ -422,7 +422,8 @@
         var txt = "Composite " + (b.composite != null ? b.composite.toFixed(1) : "-") +
             " = analyzers (" + Math.round((b.analyzer_blend || 0) * 100) + "%) " + (b.analyzer_total || 0).toFixed(1);
         if (b.threat_feeds) txt += " + threat feeds (" + Math.round((b.feed_blend || 0) * 100) + "%) " + (b.feed_total || 0).toFixed(1);
-        txt += ". VT severity floor: " + (b.floor_applied != null ? "applied (" + b.floor_applied + ")" : "not applied") + ".";
+        txt += ". Feed floor: " + (b.floor_applied != null ? "applied (" + b.floor_applied + ")" : "not applied") + ".";
+        if (b.raised_to != null) txt += " Raised to " + b.raised_to.toFixed(0) + " by the reason given above.";
         el.textContent = txt;
         el.style.display = "";
     }
@@ -652,32 +653,25 @@
         var d = JSON.parse(e.data);
         /* Map risk category value to CSS class */
         var catMap = {
-            "Safe": "safe",
+            "Nothing Found": "nothing_found",
+            "Could Not Check": "could_not_check",
             "Uncertain": "uncertain",
             "Malicious": "malicious",
             "Malicious File Download": "malicious_download",
             "Suspicious File Download": "suspicious_download"
         };
-        var catClass = catMap[d.risk_category] || "safe";
+        var catClass = catMap[d.risk_category] || "could_not_check";
 
         var banner = document.getElementById("score-banner");
         banner.className = "score-banner score-" + catClass;
         document.getElementById("score-value").textContent = d.risk_category;
-        document.getElementById("score-label").textContent = d.confidence.toFixed(0) + "% Confidence";
+        document.getElementById("score-label").textContent =
+            d.confidence ? d.confidence.toFixed(0) + "% Confidence" : "";
 
-        /* The recommendation just restates the verdict for malicious / download
-           categories, so only surface it where it adds context (Safe/Uncertain). */
         var rec = document.getElementById("recommendation");
-        var restatesVerdict = (d.risk_category === "Malicious" ||
-            d.risk_category === "Malicious File Download" ||
-            d.risk_category === "Suspicious File Download");
-        if (restatesVerdict) {
-            rec.style.display = "none";
-        } else {
-            rec.style.display = "";
-            rec.className = "recommendation rec-" + catClass;
-            document.getElementById("recommendation-text").textContent = d.recommendation;
-        }
+        rec.style.display = d.recommendation ? "" : "none";
+        rec.className = "recommendation rec-" + catClass;
+        document.getElementById("recommendation-text").textContent = d.recommendation;
 
         _reportData.riskCategory = d.risk_category;
         _reportData.confidence = d.confidence;
@@ -759,12 +753,12 @@
         var lines = [];
         lines.push("=== SOC Box Scan Report ===");
         lines.push("URL (defanged): " + d.defangedUrl);
-        lines.push("Classification: " + d.riskCategory + " (" + d.confidence.toFixed(0) + "% confidence)");
+        lines.push("Classification: " + d.riskCategory + (d.confidence ? " (" + d.confidence.toFixed(0) + "% confidence)" : ""));
         lines.push("Scanned: " + d.timestamp);
         if (d.ip) lines.push("Resolved IP: " + defang(d.ip));
         lines.push("Domain: " + d.domain);
         lines.push("");
-        lines.push("--- Recommendation ---");
+        lines.push("--- Reason ---");
         lines.push(d.recommendation);
 
         if (d.classifications && d.classifications.length) {
@@ -904,15 +898,15 @@
 <!-- Score Banner -->
 <section class="score-banner score-{{ cat }}">
     <div class="score-value">{{ r.risk_category.value }}</div>
-    <div class="score-label">{{ "%.0f" | format(r.confidence) }}% Confidence</div>
+    {% if r.confidence %}<div class="score-label">{{ "%.0f" | format(r.confidence) }}% Confidence</div>{% endif %}
     <div class="score-url">
         <span class="score-url-defanged copy-url" data-copy="{{ r.url|defang }}" data-tooltip="Click to copy" tabindex="0" role="button">{{ r.url|defang }}</span>
         <span class="score-url-fanged">{{ r.url }}</span>
     </div>
 </section>
 
-<!-- Recommendation (hidden for verdicts where it just restates the headline) -->
-{% if cat not in ('malicious', 'malicious_download', 'suspicious_download') %}
+<!-- The reason for the verdict -->
+{% if r.recommendation %}
 <section class="recommendation rec-{{ cat }}">
     <p>{{ r.recommendation }}</p>
 </section>
@@ -1364,7 +1358,7 @@
         <div class="section-body">
             {% if breakdown %}
             <div class="score-summary">
-                Composite {{ "%.1f" | format(breakdown.composite) }} = analyzers ({{ (breakdown.analyzer_blend * 100) | round | int }}%) {{ "%.1f" | format(breakdown.analyzer_total) }}{% if breakdown.threat_feeds %} + threat feeds ({{ (breakdown.feed_blend * 100) | round | int }}%) {{ "%.1f" | format(breakdown.feed_total) }}{% endif %}. VT severity floor: {% if breakdown.floor_applied is not none %}applied ({{ breakdown.floor_applied }}){% else %}not applied{% endif %}.
+                Composite {{ "%.1f" | format(breakdown.composite) }} = analyzers ({{ (breakdown.analyzer_blend * 100) | round | int }}%) {{ "%.1f" | format(breakdown.analyzer_total) }}{% if breakdown.threat_feeds %} + threat feeds ({{ (breakdown.feed_blend * 100) | round | int }}%) {{ "%.1f" | format(breakdown.feed_total) }}{% endif %}. Feed floor: {% if breakdown.floor_applied is not none %}applied ({{ breakdown.floor_applied }}){% else %}not applied{% endif %}.
             </div>
             {% endif %}
             <table class="table table--fixed">
@@ -1478,12 +1472,12 @@
         var lines = [];
         lines.push("=== SOC Box Scan Report ===");
         lines.push("URL (defanged): " + d.defanged_url);
-        lines.push("Classification: " + d.risk_category + " (" + d.confidence.toFixed(0) + "% confidence)");
+        lines.push("Classification: " + d.risk_category + (d.confidence ? " (" + d.confidence.toFixed(0) + "% confidence)" : ""));
         lines.push("Scanned: " + d.timestamp);
         if (d.ip) lines.push("Resolved IP: " + defang(d.ip));
         lines.push("Domain: " + d.domain);
         lines.push("");
-        lines.push("--- Recommendation ---");
+        lines.push("--- Reason ---");
         lines.push(d.recommendation);
 
         if (d.threat_classifications && d.threat_classifications.length) {

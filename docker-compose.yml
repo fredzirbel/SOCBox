@@ -21,21 +21,21 @@ services:
     container_name: socbox
     ports:
       # host 8080 -> container 8000 (8080 sidesteps Windows reserved ports)
-      - "8080:8000"
+      # 127.0.0.1 = only this computer. Set up single sign-on and turn off
+      # SOCBOX_AUTH_DEV before you set SOCBOX_BIND=0.0.0.0.
+      - "${SOCBOX_BIND:-127.0.0.1}:8080:8000"
       # noVNC live-browser viewer for transparent CAPTCHA solving.
-      # SECURITY: this is a controllable browser on malicious pages - keep it
-      # behind API auth / SSO (#6) or a VPN before any network exposure.
-      - "6080:6080"
+      # SECURITY: this is a controllable browser on malicious pages.
+      - "${SOCBOX_BIND:-127.0.0.1}:6080:6080"
 
     environment:
-      # Password x11vnc enforces on the noVNC session. MUST match
-      # interactive.vnc_password in config/local.yaml (which the app embeds in
-      # the viewer URL). Empty = no VNC password (dev only).
+      # Password of the noVNC session. Empty = a random one at every start.
+      # The app puts it into the viewer link by itself.
       - VNC_PASSWORD=${VNC_PASSWORD:-}
       # Auth secrets (never bake into the image). In oidc mode the app refuses
-      # to start unless the OIDC + session secrets are present. For a local
-      # spin-up without an IdP, set SOCBOX_AUTH_DEV=1 (INSECURE auto-login).
-      - SOCBOX_AUTH_DEV=${SOCBOX_AUTH_DEV:-}
+      # to start unless the OIDC + session secrets are present. 1 = no sign-in,
+      # which is fine while only this computer can reach the port (see above).
+      - SOCBOX_AUTH_DEV=${SOCBOX_AUTH_DEV:-1}
       - SOCBOX_SESSION_SECRET=${SOCBOX_SESSION_SECRET:-}
       - SOCBOX_OIDC_CLIENT_SECRET=${SOCBOX_OIDC_CLIENT_SECRET:-}
       - SOCBOX_API_TOKENS=${SOCBOX_API_TOKENS:-}

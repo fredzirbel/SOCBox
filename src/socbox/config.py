@@ -187,6 +187,10 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
         if value:
             api_keys[key_name] = value
 
+    vnc_password = os.getenv("VNC_PASSWORD", "")
+    if vnc_password:
+        config.setdefault("interactive", {})["vnc_password"] = vnc_password
+
     _overlay_auth_secrets(config)
     _validate_scoring_config(config)
 

@@ -1,8 +1,8 @@
 """Central scoring engine for SOC Box.
 
-Classifies URLs into a 3-tier system (Safe / Uncertain / Malicious) with a
-confidence percentage that reflects how strongly the evidence agrees on the
-classification.  Threat feed matches are treated as weighted signals - not
+Turns the analyzer results into a score from 0 to 100, a first category (Nothing
+Found / Uncertain / Malicious) and a confidence percentage. ``socbox.verdict``
+makes the final call from it.  Threat feed matches are treated as weighted signals - not
 binary overrides - so a single low-confidence hit is distinguished from
 unanimous feed agreement.
 """
@@ -63,8 +63,9 @@ def _composite_parts(
 
     feed_signal = _compute_feed_signal(feed_results, config)
 
-    # If no feeds are configured at all, give all weight to analyzers.
-    if len(feed_results) == 0:
+    # New phishing pages are in no feed yet, so a feed without a match says
+    # nothing. Only a match may move the score, and only upwards.
+    if feed_signal <= raw_score:
         analyzer_blend = 1.0
         feed_blend = 0.0
 
@@ -113,7 +114,7 @@ def calculate_score(
         has_match = any(fr.matched for fr in feed_results)
         if has_match:
             return 100.0, RiskCategory.MALICIOUS, 60.0
-        return 0.0, RiskCategory.SAFE, 50.0
+        return 0.0, RiskCategory.NOTHING_FOUND, 0.0
 
     parts = _composite_parts(results, feed_results, config)
     composite = parts["composite"]
@@ -124,7 +125,7 @@ def calculate_score(
     malicious_min = thresholds.get("malicious", 60)
 
     if composite <= safe_max:
-        category = RiskCategory.SAFE
+        category = RiskCategory.NOTHING_FOUND
     elif composite >= malicious_min:
         category = RiskCategory.MALICIOUS
     else:
@@ -284,6 +285,8 @@ def _apply_feed_floor(
       - 5+  detections → composite floor 40 (Uncertain)
       - 3+  detections → composite floor 30 (Uncertain)
 
+    A Google Safe Browsing match sets the floor to 75 (Malicious).
+
     Args:
         composite: The current composite score.
         feed_results: List of FeedResult from threat feed checks.
@@ -306,7 +309,9 @@ def _apply_feed_floor(
                 composite = max(composite, 40.0)
             elif detections >= 3:
                 composite = max(composite, 30.0)
-            break
+        # Google lists a page only after its own check, so one match is enough.
+        if fr.feed_name == "Google Safe Browsing" and fr.matched:
+            composite = max(composite, 75.0)
 
     return composite
 
@@ -321,10 +326,8 @@ def _calculate_confidence(
     """Calculate confidence as a percentage.
 
     Designed for SOC analysts who need an instant read:
-      - **Malicious** → 100%.  If the scoring engine classified it as
-        malicious (VT detections, feed matches, etc.) the evidence is
-        conclusive and confidence should reflect that.
-      - **Safe** → 100%.  All signals agree there's no threat.
+      - **Malicious** → 75-95%, growing with the score.
+      - **Nothing Found** → up to 85%, depending on how many checks ran.
       - **Uncertain** → scales between 30-80% based on how far the
         composite is from the decision boundaries.  Low VT hits or
         ambiguous signals produce lower confidence.
@@ -340,15 +343,12 @@ def _calculate_confidence(
         Confidence percentage rounded to 1 decimal.
     """
     if category == RiskCategory.MALICIOUS:
-        return 100.0
+        return round(min(95.0, 75.0 + composite_score - thresholds.get("malicious", 60)), 1)
 
-    if category == RiskCategory.SAFE:
-        # A "Safe" verdict is only as trustworthy as the evidence behind it.
-        # A full scan (most of the 8 analyzers completed) → high confidence; a
-        # thin scan (e.g. the site was down and only lexical ran) → lower
-        # confidence, signalling the analyst to look closer rather than trusting
-        # a green verdict built on almost no data.
-        return round(min(100.0, 40.0 + 8.0 * len(completed)), 1)
+    if category == RiskCategory.NOTHING_FOUND:
+        # The more checks ran, the more a clean result means. It never reaches
+        # certainty: a check can only miss what it doesn't know.
+        return round(min(85.0, 40.0 + 6.0 * len(completed)), 1)
 
     # --- UNCERTAIN zone: scale 30-80% based on evidence strength ---
     safe_max = thresholds.get("safe", 25)

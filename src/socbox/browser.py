@@ -28,13 +28,14 @@ from playwright.sync_api import (
     BrowserContext,
     Page,
     Playwright,
+    ProxySettings,
     sync_playwright,
 )
 from playwright.sync_api import (
     TimeoutError as PlaywrightTimeout,
 )
 
-from socbox.dns_util import build_chromium_args
+from socbox import egress
 
 logger = logging.getLogger(__name__)
 
@@ -387,7 +388,7 @@ def _takeover_job(
     browser = None
     try:
         pw = sync_playwright().start()
-        browser = launch_browser(pw, url, interactive=True)
+        browser = launch_browser(pw, interactive=True)
 
         kwargs: dict = {
             # Let the page fill the maximized window so the analyst sees a large
@@ -489,7 +490,7 @@ def _replay_clearance_and_reload(page: Page, url: str) -> None:
         logger.debug("Clearance replay/reload failed for %s: %s", url, exc)
 
 
-def launch_browser(pw: Playwright, url: str, *, interactive: bool = False) -> Browser:
+def launch_browser(pw: Playwright, *, interactive: bool = False) -> Browser:
     """Launch a browser configured for phishing analysis.
 
     Uses the system-installed Chrome (headed) to get a real TLS fingerprint
@@ -502,19 +503,22 @@ def launch_browser(pw: Playwright, url: str, *, interactive: bool = False) -> Br
 
     Args:
         pw: An active Playwright instance from ``sync_playwright()``.
-        url: The URL that will be navigated to (used to build DNS args).
         interactive: When True, keep the browser window visible and on-screen
             for human-in-the-loop CAPTCHA solving.
 
     Returns:
         A launched Browser instance.
     """
-    base_args = build_chromium_args(url)
-    base_args.extend([
+    base_args = [
+        "--disable-blink-features=AutomationControlled",
         "--disable-features=SafeBrowsing,DnsOverHttps",
         "--disable-client-side-phishing-detection",
         "--safebrowsing-disable-download-protection",
-    ])
+        # Keep WebRTC from opening connections next to the proxy.
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    ]
+    # Every connection is checked there, see socbox.egress.
+    proxy: ProxySettings = {"server": egress.proxy_url()}
 
     if interactive:
         # Fill the virtual display so the live noVNC viewer shows a large,
@@ -537,6 +541,7 @@ def launch_browser(pw: Playwright, url: str, *, interactive: bool = False) -> Br
             headless=False,
             channel="chrome",
             args=chrome_args,
+            proxy=proxy,
         )
         logger.debug(
             "Launched system Chrome (headed, %s)",
@@ -551,6 +556,7 @@ def launch_browser(pw: Playwright, url: str, *, interactive: bool = False) -> Br
     browser = pw.chromium.launch(
         headless=not interactive,
         args=base_args,
+        proxy=proxy,
     )
     logger.debug(
         "Launched bundled Chromium (%s)",
