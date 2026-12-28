@@ -162,6 +162,19 @@ brands:
   - metamask.io
   - opensea.io
   - midjourney.com
+  - ledger.com
+  - trezor.io
+  - trustwallet.com
+  - uniswap.org
+  - shopee.com
+  - aliexpress.com
+  - venmo.com
+  - verizon.com
+  - hsbc.com
+  - santander.com
+  - barclays.com
+  - usbank.com
+  - pnc.com
 
 # How a brand writes its name, where that differs from the domain. The first
 # name is the one that SOC Box shows.
@@ -189,10 +202,15 @@ brand_names:
   kucoin: KuCoin
   metamask: MetaMask
   opensea: OpenSea
+  trustwallet: Trust Wallet
+  aliexpress: AliExpress
+  hsbc: HSBC
+  usbank: U.S. Bank
+  pnc: PNC
 
 # Brands that own their name under every ending, such as amazon.de. For all
 # others the name alone proves nothing: roblox.com.pt isn't Roblox.
-brands_worldwide: [google, amazon, ebay, yahoo, dhl, booking, airbnb, americanexpress, citibank, binance, walmart]
+brands_worldwide: [google, amazon, ebay, yahoo, dhl, booking, airbnb, americanexpress, citibank, binance, walmart, shopee, hsbc, santander, barclays]
 
 # Other domains that belong to these brands. A real Microsoft sign-in page on
 # microsoftonline.com must not count as a fake one.
@@ -244,6 +262,13 @@ free_hosts:
   - carrd.co
   - jimdosite.com
   - mystrikingly.com
+  - typedream.app
+  - wasmer.app
+  - onrender.com
+  - replit.app
+  - lovable.app
+  - notion.site
+  - surge.sh
 
 url_shorteners:
   - bit.ly

@@ -93,3 +93,11 @@ def test_google_must_match_the_whole_hash(monkeypatch):
     assert not feed.check(url, "bank.test", None).matched
     answer["hash"] = ours
     assert feed.check(url, "bank.test", None).matched
+
+
+def test_us_bank_is_not_the_page_that_google_lists() -> None:
+    """A real answer from Google: its hash starts like U.S. Bank's, and is another page's."""
+    listed = "Ljy4SI5Yfdo5c4ouSrO2znOvtIV6oYtzz9gkG7dWRqg="
+    ours = GoogleSafeBrowsingFeed._expression_hashes("https://www.usbank.com/")
+    assert listed[:5] in {full[:5] for full in ours}
+    assert listed not in ours

@@ -110,7 +110,7 @@ def decide(
             _download_reason(download),
         )
 
-    hint = _hint(page, techniques)
+    hint = _hint(results, page, techniques)
     if hint:
         return Verdict(max(score, _HINT_SCORE), RiskCategory.UNCERTAIN, 50.0, hint)
     if category is RiskCategory.UNCERTAIN:
@@ -209,7 +209,9 @@ def _proof(
     return ""
 
 
-def _hint(page: PageFacts, techniques: list[ThreatClassification]) -> str:
+def _hint(
+    results: list[AnalyzerResult], page: PageFacts, techniques: list[ThreatClassification],
+) -> str:
     """Return the sentence for evidence that needs a person to look, or ""."""
     if page.brand and page.asks_password:
         return (
@@ -221,6 +223,13 @@ def _hint(page: PageFacts, techniques: list[ThreatClassification]) -> str:
             f"The page names {page.brand} and uses the name in its address, "
             f"but {page.host} isn't a known {page.brand} address."
         )
+    if page.brand and page.brand_leads_title and page.free_host:
+        return (
+            f"The page presents itself as {page.brand} on {page.host}, "
+            f"where anybody can publish a page."
+        )
+    if page.brand and (new := _new_domain(results)):
+        return f"The page names {page.brand}, and its address is new: {new}."
     if page.disguised_password:
         return "The page asks for a password in a normal text field."
     if (
@@ -261,6 +270,15 @@ def _address_sign(results: list[AnalyzerResult]) -> str:
                 if finding.score_contribution >= _ADDRESS_SIGN_POINTS:
                     text = finding.description
                     return text[0].lower() + text[1:]
+    return ""
+
+
+def _new_domain(results: list[AnalyzerResult]) -> str:
+    """Return the finding about a domain that is only days old, or ""."""
+    for result in results:
+        for finding in result.findings:
+            if finding.description.startswith("Domain registered very recently"):
+                return finding.description[0].lower() + finding.description[1:]
     return ""
 
 

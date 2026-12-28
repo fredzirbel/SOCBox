@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from socbox.analyzers.page_content import PageContentAnalyzer
+from socbox.analyzers.url_lexical import URLLexicalAnalyzer
 from socbox.classification import classify
 from socbox.config import load_config
 from socbox.models import (
@@ -253,3 +254,41 @@ def test_a_reward_for_an_account_name_needs_a_person(monkeypatch) -> None:
         "Verification Required</p>"
     )
     assert _judge(monkeypatch, html).category is RiskCategory.UNCERTAIN
+
+
+@pytest.mark.parametrize("title, host, category", [
+    ("MetaMask® Login | Getting Started", "web-demo.typedream.app", RiskCategory.UNCERTAIN),
+    ("Official Trézor® Startup Guide", "start-demo.pages.dev", RiskCategory.UNCERTAIN),
+    ("How we use GitHub Actions", "team-demo.github.io", RiskCategory.NOTHING_FOUND),
+    ("MetaMask® Login | Getting Started", "site-demo.com", RiskCategory.NOTHING_FOUND),
+])
+def test_a_page_that_presents_itself_as_a_brand(monkeypatch, title, host, category) -> None:
+    html = f"<title>{title}</title><p>Everything you need to know to get started today.</p>"
+    assert _judge(monkeypatch, html, f"https://{host}/").category is category
+
+
+def test_a_brand_on_a_new_domain_needs_a_person(monkeypatch) -> None:
+    new = AnalyzerResult(
+        "WHOIS/DNS Inspection", AnalyzerStatus.COMPLETED, 30.0, 15.0,
+        [Finding("Domain registered very recently (11 days ago)", 30.0, "high")],
+    )
+    html = "<title>PDF Viewer</title><h1>Adobe Acrobat</h1><p>Open this on a computer.</p>"
+    verdict = _judge(monkeypatch, html, results=[new])
+    assert verdict.category is RiskCategory.UNCERTAIN
+    assert "11 days ago" in verdict.reason
+
+
+def test_a_short_sign_in_page_with_a_captcha_script_is_not_a_gate(monkeypatch) -> None:
+    script = '<script src="https://www.google.com/recaptcha/enterprise.js"></script>'
+    page = f'<title>Welcome back</title>{script}<p>Log in to go on.</p>{{}}'
+    seen = _judge(monkeypatch, page.format('<input type="email">'))
+    assert seen.category is RiskCategory.NOTHING_FOUND
+    assert _judge(monkeypatch, page.format("")).category is RiskCategory.COULD_NOT_CHECK
+
+
+@pytest.mark.parametrize("domain, close", [
+    ("gitlab.com", False), ("githud.com", True), ("g00gle.com", True), ("micros0ftt.com", True),
+])
+def test_lookalike_names(domain, close) -> None:
+    result = URLLexicalAnalyzer().analyze(f"https://{domain}/", load_config())
+    assert any("typosquatting" in f.description for f in result.findings) is close

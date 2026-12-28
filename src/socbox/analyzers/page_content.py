@@ -37,7 +37,7 @@ _PROGRAM_SUFFIXES = frozenset({
 _GATE_TEXT_LENGTH = 600
 # Nearly every site names these companies for their apps, maps and sign-ins.
 _EVERYDAY_MENTIONS = re.compile(
-    r"google (?:play|maps|pay|analytics|calendar|chrome|recaptcha)|app store"
+    r"google (?:play|maps|pay|analytics|calendar|chrome|recaptcha)|(?:apple )?app store"
     r"|apple (?:pay|wallet|music)"
     r"|(?:sign (?:in|up)|log ?in|continue|share|connect|follow us)\s+(?:with|on|to|using|via)\s+"
     r"(?:google|apple|facebook|microsoft|github|linkedin|instagram|twitter|x|discord|whatsapp|tiktok)",
@@ -58,7 +58,7 @@ def _plain(text: str) -> str:
     return "".join(c for c in decomposed if not unicodedata.combining(c))
 
 
-def _unmask(name: str) -> str:
+def unmask(name: str) -> str:
     """Map characters that look alike to one form, so that "robiox" equals "roblox"."""
     name = _plain(name).replace("rn", "m").replace("vv", "w").replace("cl", "d")
     return name.translate(str.maketrans("i1|05", "lllos"))
@@ -186,6 +186,7 @@ class PageContentAnalyzer(BaseAnalyzer):
         if prominent:
             facts.brand = brand
             facts.brand_address = self._brand_address(brand, hostname, config)
+            facts.brand_leads_title = self._brand_leads_title(soup, brand, config)
         facts.asks_password = soup.find("input", {"type": _PASSWORD}) is not None
         if not facts.asks_password:
             facts.disguised_password = self._disguised_password(soup)
@@ -363,7 +364,12 @@ class PageContentAnalyzer(BaseAnalyzer):
         if status_code >= 400:
             return f"The site answered with an error (HTTP {status_code})."
         scripts = "\n".join(facts.scripts).lower()
-        if len(facts.text) < _GATE_TEXT_LENGTH and any(m in scripts for m in _CAPTCHA_MARKERS):
+        # A short sign-in page can load a CAPTCHA too. A gate has no fields to fill in.
+        has_field = any(_TEXT_INPUT.match(i.get("type") or "") for i in soup.find_all("input"))
+        if (
+            not has_field and len(facts.text) < _GATE_TEXT_LENGTH
+            and any(m in scripts for m in _CAPTCHA_MARKERS)
+        ):
             return "A CAPTCHA hides the page."
         if len(facts.text) < 20 and soup.find(["input", "img", "canvas", "video", "svg"]) is None:
             return "The page is empty."
@@ -462,15 +468,33 @@ class PageContentAnalyzer(BaseAnalyzer):
     def _brand_address(self, brand: str, hostname: str, config: dict[str, Any]) -> str:
         """Say how the address uses the brand's name: "copy", "part" or ""."""
         site = tldextract.extract(hostname)
+        # Every page on github.io has "github" in its address. Only the rest counts.
+        for host in config.get("free_hosts", []) or []:
+            hostname = hostname.removesuffix("." + host)
         for brand_fqdn in config.get("brands", []):
             key, names = self._brand_names(brand_fqdn, config)
             if names[0] != brand:
                 continue
-            if _unmask(site.domain) == _unmask(key):
+            if unmask(site.domain) == unmask(key):
                 return "copy"
-            if len(key) >= 5 and _unmask(key) in _unmask(hostname.replace("-", "")):
+            if len(key) >= 5 and unmask(key) in unmask(hostname.replace("-", "")):
                 return "part"
         return ""
+
+    def _brand_leads_title(
+        self, soup: BeautifulSoup, brand: str, config: dict[str, Any]
+    ) -> bool:
+        """Does the title start with the brand, as on the brand's own site?
+
+        "Netflix - Sign in" does, "How we use GitHub" doesn't.
+        """
+        start = " ".join(_plain(soup.title.get_text() if soup.title else "").split()[:4])
+        for brand_fqdn in config.get("brands", []):
+            key, names = self._brand_names(brand_fqdn, config)
+            if names[0] == brand:
+                words = "|".join(re.escape(_plain(name)) for name in [key, *names])
+                return re.match(rf"(?:the )?(?:official )?(?:{words})(?![a-z])", start) is not None
+        return False
 
     @staticmethod
     def _disguised_password(soup: BeautifulSoup) -> str:
@@ -494,7 +518,7 @@ class PageContentAnalyzer(BaseAnalyzer):
                 rest = [w for w in words if _plain(w) not in _PASSWORD_LABEL_WORDS]
                 if len(rest) != 1:
                     continue
-                likeness = SequenceMatcher(None, _unmask(rest[0]), _unmask("password")).ratio()
+                likeness = SequenceMatcher(None, unmask(rest[0]), unmask("password")).ratio()
                 if likeness >= 0.85:
                     return " ".join(words)
         return ""

@@ -105,6 +105,7 @@ class PageFacts:
     brand: str = ""  # known brand that the page names on a domain that isn't the brand's
     # "copy": the domain is the brand's name or a lookalike. "part": the host contains the name.
     brand_address: str = ""
+    brand_leads_title: bool = False  # the title starts with that brand, as on its own site
     asks_password: bool = False
     disguised_password: str = ""  # label of a normal text field that asks for a password
     free_host: bool = False  # anybody can publish on this host within minutes

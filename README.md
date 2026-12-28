@@ -118,7 +118,8 @@ verdict (`src/socbox/verdict.py`) is made in three steps, and always comes with 
    - a fake update that offers a program
    - a file that VirusTotal knows, a Google Safe Browsing match, or a security provider's warning page
 2. **Strong hints stop the all-clear.** For example, a password page with a foreign brand but no
-   second sign is **Uncertain**.
+   second sign is **Uncertain**. So is a page that presents itself as a known brand on a host
+   where anybody can publish, or on a domain that is only days old.
 3. **Otherwise the score decides.**
 
 | Verdict | Score | Meaning |

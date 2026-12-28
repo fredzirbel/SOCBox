@@ -210,7 +210,7 @@ def main() -> None:
                         help="Running SOC Box (default: the one in this container)")
     parser.add_argument("--phishing", type=int, default=30,
                         help="How many live phishing links to scan (default: 30, 0 = none)")
-    parser.add_argument("--skip", metavar="CSV",
+    parser.add_argument("--skip", metavar="CSV", nargs="+", default=[],
                         help="Leave out the phishing hosts of an earlier results.csv")
     parser.add_argument("--no-good", action="store_true", help="Skip the well-known sites")
     parser.add_argument("--output", default="livetest-results", help="Folder for the results")
@@ -225,7 +225,7 @@ def main() -> None:
             links = [item["url"] for item in fetch_openphish(limit=1000)]
         except requests.RequestException as exc:
             sys.exit(f"Could not load the OpenPhish feed: {exc}")
-        seen = hosts_in(args.skip) if args.skip else set()
+        seen = {host for path in args.skip for host in hosts_in(path)}
         jobs += [("phishing", url) for url in one_per_host(links, args.phishing, seen)]
 
     token = os.environ.get("SOCBOX_API_TOKENS", "").split(",")[0].strip()
