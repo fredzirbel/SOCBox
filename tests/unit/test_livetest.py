@@ -66,3 +66,30 @@ def test_check_keys_never_prints_the_key(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "SECRET1" not in out
     assert "PROBLEM" in out
+
+
+def test_google_must_match_the_whole_hash(monkeypatch):
+    """Another page that shares the first 4 bytes made a real bank Malicious."""
+    url = "https://www.bank.test/"
+    ours = next(iter(GoogleSafeBrowsingFeed._expression_hashes(url)))
+    answer = {"hash": ours[:6] + "A" * (len(ours) - 7) + "="}
+
+    class _Reply:
+        status_code = 200
+
+        def __init__(self, matches):
+            self.matches = matches
+
+        def json(self):
+            return {"matches": self.matches}
+
+    def post(address, **kwargs):
+        if "threatMatches" in address:
+            return _Reply([])
+        return _Reply([{"threatType": "SOCIAL_ENGINEERING", "threat": answer}])
+
+    monkeypatch.setattr(google_safebrowsing.requests, "post", post)
+    feed = GoogleSafeBrowsingFeed("key")
+    assert not feed.check(url, "bank.test", None).matched
+    answer["hash"] = ours
+    assert feed.check(url, "bank.test", None).matched

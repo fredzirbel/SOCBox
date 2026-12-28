@@ -86,8 +86,8 @@ class GoogleSafeBrowsingFeed(BaseFeed):
         return entries
 
     @staticmethod
-    def _build_hash_prefixes(url: str) -> list[str]:
-        """Build SHA-256 hash prefixes for the fullHashes API.
+    def _expression_hashes(url: str) -> dict[str, str]:
+        """Build the SHA-256 hashes for the fullHashes API.
 
         Google Safe Browsing stores threats as SHA-256 hashes of URL
         expressions.  The expressions are generated per Google's URL
@@ -98,7 +98,7 @@ class GoogleSafeBrowsingFeed(BaseFeed):
             url: The original URL to check.
 
         Returns:
-            Base64-encoded 4-byte hash prefixes (deduplicated).
+            The full hashes, and for each the 4-byte prefix to ask for (both Base64).
         """
         parsed = urlparse(url)
         hostname = (parsed.hostname or "").rstrip(".")
@@ -125,17 +125,14 @@ class GoogleSafeBrowsingFeed(BaseFeed):
             path_variants.append(path)
 
         # Combine all host × path expressions and hash them.
-        seen: set[str] = set()
-        prefixes: list[str] = []
+        hashes: dict[str, str] = {}
         for h in host_variants:
             for p in path_variants:
                 expr = f"{h}{p}"
                 sha = hashlib.sha256(expr.encode()).digest()
-                b64 = base64.b64encode(sha[:4]).decode()
-                if b64 not in seen:
-                    seen.add(b64)
-                    prefixes.append(b64)
-        return prefixes
+                full = base64.b64encode(sha).decode()
+                hashes[full] = base64.b64encode(sha[:4]).decode()
+        return hashes
 
     # ------------------------------------------------------------------
     # API calls
@@ -191,9 +188,7 @@ class GoogleSafeBrowsingFeed(BaseFeed):
             A FeedResult if the API returned a definitive answer, or
             None if no match was found.
         """
-        prefixes = self._build_hash_prefixes(url)
-        if not prefixes:
-            return None
+        hashes = self._expression_hashes(url)
 
         payload = {
             "client": {"clientId": "socbox", "clientVersion": "0.1.0"},
@@ -202,7 +197,7 @@ class GoogleSafeBrowsingFeed(BaseFeed):
                 "threatTypes": self._THREAT_TYPES,
                 "platformTypes": ["ANY_PLATFORM"],
                 "threatEntryTypes": ["URL"],
-                "threatEntries": [{"hash": p} for p in prefixes],
+                "threatEntries": [{"hash": p} for p in sorted(set(hashes.values()))],
             },
         }
         resp = requests.post(
@@ -215,7 +210,12 @@ class GoogleSafeBrowsingFeed(BaseFeed):
             self._error_status = resp.status_code
             return None
 
-        matches = resp.json().get("matches", [])
+        # Google answers with every listed page that shares the first 4 bytes, so
+        # a match counts only if the whole hash is one of ours.
+        matches = [
+            m for m in resp.json().get("matches", [])
+            if m.get("threat", {}).get("hash") in hashes
+        ]
         if matches:
             threat_types = sorted({m.get("threatType", "UNKNOWN") for m in matches})
             return FeedResult(
