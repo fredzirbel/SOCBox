@@ -180,7 +180,7 @@ a:hover { color: var(--accent-hover); }
     border-radius: 50%;
     border: 1px solid rgba(45,212,191,.35);
     background: rgba(45, 212, 191, 0.08);
-    color: #cfe8f7;
+    color: #ccfbf1;
     cursor: pointer;
     transition: background var(--transition), transform var(--transition),
                 border-color var(--transition);
@@ -318,12 +318,12 @@ a:hover { color: var(--accent-hover); }
 /* High-emphasis action used for analyst decisions. */
 .btn-cta {
     background: linear-gradient(120deg, var(--brand-amber) 0%, var(--brand-amber-hover) 100%);
-    box-shadow: 0 4px 14px rgba(250, 102, 20, 0.32);
+    box-shadow: 0 4px 14px rgba(245, 158, 11, 0.32);
 }
 .btn-cta:hover {
     color: #fff;
     transform: translateY(-2px);
-    box-shadow: 0 8px 22px rgba(250, 102, 20, 0.45);
+    box-shadow: 0 8px 22px rgba(245, 158, 11, 0.45);
 }
 
 .btn-sm {
@@ -1632,7 +1632,7 @@ main.container { animation: fadeUp .5s var(--transition-slow) both; }
 [data-theme="light"] .rec-malicious_download,
 [data-theme="light"] .flag-critical       { background: #fee2e2; color: #c11926; }
 [data-theme="light"] .rec-malicious,
-[data-theme="light"] .rec-malicious_download { border-left-color: #e22c3f; }
+[data-theme="light"] .rec-malicious_download { border-left-color: #e11d48; }
 
 [data-theme="light"] .badge-suspicious_download,
 [data-theme="light"] .score-suspicious_download,
