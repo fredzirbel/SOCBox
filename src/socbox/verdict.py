@@ -59,7 +59,8 @@ _REWARD = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _REWARD_ASKS = re.compile(
-    r"\b(?:enter|connect|type)\b.{0,20}(?:user ?name|wallet|player id|gamertag|e-?mail)", re.IGNORECASE,
+    r"\b(?:enter|connect|type)\b.{0,20}(?:user ?name|wallet|player id|gamertag|e-?mail)",
+    re.IGNORECASE,
 )
 _REWARD_CHECK = re.compile(r"verif(?:y|ication)|not a robot", re.IGNORECASE)
 
