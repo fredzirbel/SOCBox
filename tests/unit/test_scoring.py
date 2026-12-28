@@ -45,7 +45,7 @@ def test_threat_feed_analyzer_not_double_counted_when_feed_blend_active() -> Non
     # Without de-duplication this would be 77.5.
     assert score == 65.0
     assert category == RiskCategory.MALICIOUS
-    assert confidence == 100.0
+    assert confidence == 80.0
 
 
 def test_score_breakdown_aligns_with_verdict_and_excludes_feed_analyzer() -> None:

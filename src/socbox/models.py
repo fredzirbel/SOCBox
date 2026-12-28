@@ -9,7 +9,8 @@ from enum import Enum
 class RiskCategory(Enum):
     """Overall risk classification for a scanned URL."""
 
-    SAFE = "Safe"
+    NOTHING_FOUND = "Nothing Found"
+    COULD_NOT_CHECK = "Could Not Check"
     UNCERTAIN = "Uncertain"
     MALICIOUS = "Malicious"
     MALICIOUS_DOWNLOAD = "Malicious File Download"
@@ -94,6 +95,26 @@ class ThreatClassification:
 
 
 @dataclass
+class PageFacts:
+    """What the page analysis saw, as plain facts for the verdict."""
+
+    problem: str = "The page could not be opened."  # why the page can't be judged, "" if it can
+    host: str = ""  # host of the page that was finally shown
+    text: str = ""
+    scripts: list[str] = field(default_factory=list)
+    brand: str = ""  # known brand that the page names on a domain that isn't the brand's
+    # "copy": the domain is the brand's name or a lookalike. "part": the host contains the name.
+    brand_address: str = ""
+    brand_leads_title: bool = False  # the title starts with that brand, as on its own site
+    asks_password: bool = False
+    disguised_password: str = ""  # label of a normal text field that asks for a password
+    free_host: bool = False  # anybody can publish on this host within minutes
+    form_target: str = ""  # other domain that a password form sends to
+    program_link: str = ""  # name of a program that the page offers for download
+    blocked_as: str = ""  # a security provider's warning shown in place of the page
+
+
+@dataclass
 class DiscoveredLink:
     """A link/button found and followed during active link discovery."""
 
@@ -129,3 +150,5 @@ class ScanReport:
     score_breakdown: dict = field(default_factory=dict)
     final_url: str = ""
     page_text: str = ""
+    # What the verdict would be if no threat feed or provider knew the page
+    verdict_without_feeds: str = ""

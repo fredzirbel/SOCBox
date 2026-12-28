@@ -177,7 +177,7 @@ class LinkDiscoveryAnalyzer(BaseAnalyzer):
 
         if own_browser:
             pw_ctx = sync_playwright().start()
-            browser = launch_browser(pw_ctx, url)
+            browser = launch_browser(pw_ctx)
 
         try:
             # --- Phase 1: find candidate elements ---

@@ -19,7 +19,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip setuptools
           pip install -e ".[dev]"
 
       - name: Ruff
@@ -27,6 +27,38 @@ jobs:
 
       - name: Pytest
         run: pytest -q
+
+  docker-image:
+    # The image that visitors run: build it, start it, scan two pages with it
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and start
+        run: docker compose up --build -d
+
+      - name: Wait until it answers
+        run: timeout 90 sh -c 'until curl -sf http://127.0.0.1:8080/health; do sleep 2; done'
+
+      - name: Scan a normal page and a site that doesn't exist
+        run: |
+          scan() {
+            curl -s --max-time 180 http://127.0.0.1:8080/api/v1/url/scan \
+              -H 'Content-Type: application/json' -d "{\"url\": \"$1\"}" |
+              jq -r '"\(.verdict): \(.recommendation)"'
+          }
+          scan https://example.com | tee /dev/stderr | grep -q '^Nothing Found'
+          scan https://does-not-exist.invalid | tee /dev/stderr | grep -q '^Could Not Check'
+
+      - name: The scan used Google Chrome, and the CAPTCHA viewer answers
+        run: |
+          docker compose exec -T socbox google-chrome --version
+          curl -sf http://127.0.0.1:6080/vnc.html > /dev/null
+
+      - name: Logs
+        if: failure()
+        run: docker compose logs --tail 100
 
   security-scan:
     runs-on: ubuntu-latest
@@ -41,7 +73,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip setuptools
           pip install -e ".[dev]"
 
       - name: Bandit (SAST)

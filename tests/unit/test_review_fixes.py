@@ -93,8 +93,8 @@ def _completed(n: int) -> list[AnalyzerResult]:
     ]
 
 
-def test_safe_confidence_scales_with_completeness():
-    full = _calculate_confidence(_completed(8), 5.0, 0.0, RiskCategory.SAFE, _THRESHOLDS)
-    thin = _calculate_confidence(_completed(1), 5.0, 0.0, RiskCategory.SAFE, _THRESHOLDS)
-    assert full == 100.0
+def test_nothing_found_confidence_scales_with_completeness():
+    full = _calculate_confidence(_completed(8), 5.0, 0.0, RiskCategory.NOTHING_FOUND, _THRESHOLDS)
+    thin = _calculate_confidence(_completed(1), 5.0, 0.0, RiskCategory.NOTHING_FOUND, _THRESHOLDS)
+    assert full == 85.0  # a check can only miss what it doesn't know
     assert thin < full

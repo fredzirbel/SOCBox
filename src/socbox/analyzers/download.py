@@ -25,9 +25,9 @@ import requests
 import tldextract
 from Levenshtein import distance as levenshtein_distance
 
+from socbox import egress
 from socbox.analyzers.base import BaseAnalyzer
 from socbox.config import get_api_key
-from socbox.dns_util import request_with_doh_fallback
 from socbox.feeds.virustotal import scanned_engine_total
 from socbox.models import AnalyzerResult, AnalyzerStatus, FileDownloadInfo, Finding
 
@@ -137,7 +137,7 @@ class DownloadAnalyzer(BaseAnalyzer):
         content_disp = ""
         is_attachment = False
         try:
-            head_resp = request_with_doh_fallback(
+            head_resp = egress.request(
                 "HEAD", url, headers=headers, timeout=timeout,
                 verify=verify_ssl, allow_redirects=True,
             )
@@ -171,7 +171,7 @@ class DownloadAnalyzer(BaseAnalyzer):
         # set the correct binary Content-Type on GET, not HEAD.
         if url_implies_download and not is_download_by_headers:
             try:
-                probe = request_with_doh_fallback(
+                probe = egress.request(
                     "GET", url, headers=headers, timeout=timeout,
                     verify=verify_ssl, stream=True,
                 )
@@ -409,11 +409,11 @@ class DownloadAnalyzer(BaseAnalyzer):
             or ``None`` if nothing useful was detected.
         """
         from socbox.browser import (
-            _INIT_SCRIPT,
-            USER_AGENT,
             get_solved_state,
+            init_script,
             is_human_present,
             navigate_with_bypass,
+            user_agent,
         )
 
         context = None
@@ -424,7 +424,7 @@ class DownloadAnalyzer(BaseAnalyzer):
             ctx_kwargs: dict[str, Any] = {
                 "viewport": {"width": 1280, "height": 720},
                 "ignore_https_errors": True,
-                "user_agent": USER_AGENT,
+                "user_agent": user_agent(browser),
                 "locale": "en-US",
                 "timezone_id": "America/New_York",
                 "accept_downloads": True,
@@ -433,7 +433,7 @@ class DownloadAnalyzer(BaseAnalyzer):
             if solved_state:
                 ctx_kwargs["storage_state"] = solved_state
             context = browser.new_context(**ctx_kwargs)
-            context.add_init_script(_INIT_SCRIPT)
+            context.add_init_script(init_script(browser))
             page = context.new_page()
 
             # Prepare a temp dir for the download
@@ -801,7 +801,7 @@ class DownloadAnalyzer(BaseAnalyzer):
             Tuple of (sha1_hex, sha256_hex, size_bytes).
         """
         try:
-            resp = request_with_doh_fallback(
+            resp = egress.request(
                 "GET", url, headers=headers, timeout=timeout,
                 verify=verify_ssl, stream=True,
             )

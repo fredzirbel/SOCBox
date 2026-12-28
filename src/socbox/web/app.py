@@ -21,7 +21,6 @@ from typing import Any
 from urllib.parse import quote
 
 import requests as http_requests
-import tldextract
 import uvicorn
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -45,7 +44,7 @@ from socbox.web.auth import (
     verify_auth_or_exit,
 )
 from socbox.web.defang import defang as defang_url
-from socbox.web.osint import generate_osint_links
+from socbox.web.osint import generate_osint_links, site_domain
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -287,6 +286,7 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
     # Build reverse lookup for enums
     _rc_map = {e.value: e for e in RiskCategory}
     # Legacy compatibility for cached scans from before the scoring overhaul
+    _rc_map["Safe"] = RiskCategory.NOTHING_FOUND
     _rc_map["Suspicious"] = RiskCategory.UNCERTAIN
     _rc_map["Likely Phishing"] = RiskCategory.UNCERTAIN
     _rc_map["Confirmed Phishing"] = RiskCategory.MALICIOUS
@@ -337,7 +337,7 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
             report = ScanReport(
                 url=rd["url"],
                 overall_score=rd["overall_score"],
-                risk_category=_rc_map.get(rd["risk_category"], RiskCategory.SAFE),
+                risk_category=_rc_map.get(rd["risk_category"], RiskCategory.COULD_NOT_CHECK),
                 confidence=rd.get("confidence", 50.0),
                 analyzer_results=analyzer_results,
                 feed_results=feed_results,
@@ -627,8 +627,7 @@ def scan(request: Request, url: str = Form(...)) -> RedirectResponse:
     report = future.result()  # Block until complete
 
     # Resolve IP & generate OSINT links
-    extracted = tldextract.extract(url)
-    domain = f"{extracted.domain}.{extracted.suffix}"
+    domain = site_domain(url)
     ip = _resolve_ip(url)
 
     report.resolved_ip = ip
@@ -688,8 +687,7 @@ async def api_scan(request: Request) -> JSONResponse:
     scan_id = uuid.uuid4().hex[:12]
 
     # Resolve metadata early (fast, <1s)
-    extracted = tldextract.extract(url)
-    domain = f"{extracted.domain}.{extracted.suffix}"
+    domain = site_domain(url)
     ip = _resolve_ip(url)
     osint_links = generate_osint_links(url, domain, ip)
 
@@ -706,7 +704,7 @@ async def api_scan(request: Request) -> JSONResponse:
         enriched with a tokenised noVNC ``view_url`` so the UI can open the live
         solver pointed at the takeover session.
         """
-        if event_type == "action_required" and human_present:
+        if event_type == "action_required" and human_present and data["kind"] == "captcha":
             token = _issue_takeover_token(solve_ttl)
             data = {**data, "view_url": _build_view_url(token)}
         loop.call_soon_threadsafe(event_queue.put_nowait, (event_type, data))
@@ -1088,8 +1086,7 @@ async def api_scan_sync(request: Request) -> JSONResponse:
 
     scan_id = uuid.uuid4().hex[:12]
 
-    extracted = tldextract.extract(url)
-    domain = f"{extracted.domain}.{extracted.suffix}"
+    domain = site_domain(url)
     ip = _resolve_ip(url)
     loop = asyncio.get_event_loop()
 
@@ -1141,7 +1138,8 @@ async def api_scan_sync(request: Request) -> JSONResponse:
 
 # SOC Box machine verdict -> suggested alert disposition (analyst confirms TP/BTP/FP).
 _SUGGESTED_DISPOSITION = {
-    "Safe": "FP candidate",
+    "Nothing Found": "FP candidate",
+    "Could Not Check": "needs review",
     "Uncertain": "needs review",
     "Malicious": "TP candidate",
     "Malicious File Download": "TP candidate",
@@ -1187,8 +1185,7 @@ async def _v1_run_scan(url_raw: str) -> tuple[str, dict] | tuple[None, None]:
     _enforce_ssrf(url)
 
     scan_id = uuid.uuid4().hex[:12]
-    extracted = tldextract.extract(url)
-    domain = f"{extracted.domain}.{extracted.suffix}"
+    domain = site_domain(url)
     ip = _resolve_ip(url)
 
     def run_scan():
@@ -1321,7 +1318,8 @@ def _post_webhook(url: str, payload: dict[str, Any]) -> None:
     """Best-effort POST of a scan result to a callback URL."""
     timeout = _config.get("notifications", {}).get("webhook_timeout", 10)
     try:
-        http_requests.post(url, json=payload, timeout=timeout)
+        # No redirects: only the address that was checked may get the result.
+        http_requests.post(url, json=payload, timeout=timeout, allow_redirects=False)
     except Exception as exc:
         logger.warning("Webhook POST to %s failed: %s", url, exc)
 
@@ -1332,8 +1330,7 @@ def _run_async_job(job_id: str, url: str, callback: str) -> None:
         if not url.startswith(("http://", "https://")):
             url = f"https://{url}"
         scan_id = uuid.uuid4().hex[:12]
-        extracted = tldextract.extract(url)
-        domain = f"{extracted.domain}.{extracted.suffix}"
+        domain = site_domain(url)
         ip = _resolve_ip(url)
         report = scan_url(
             url=url, config=_config, passive_only=False,

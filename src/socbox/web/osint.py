@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import tldextract
 
 from socbox.feeds.virustotal import vt_url_id
+
+
+def site_domain(url: str) -> str:
+    """Return the registered domain of *url*, or the host itself for an IP address."""
+    return tldextract.extract(url).registered_domain or urlsplit(url).hostname or ""
 
 
 def generate_osint_links(
@@ -82,8 +87,7 @@ def generate_osint_links(
 
         for hop in redirect_chain:
             hop_normalised = hop.rstrip("/")
-            hop_extracted = tldextract.extract(hop)
-            hop_domain = f"{hop_extracted.domain}.{hop_extracted.suffix}"
+            hop_domain = site_domain(hop)
 
             # Add VT URL link for each unique redirect hop
             if hop_normalised not in seen_urls:
@@ -97,7 +101,7 @@ def generate_osint_links(
                 })
 
             # Add VT domain link for each unique redirect domain
-            if hop_domain.lower() not in seen_domains and hop_domain != ".":
+            if hop_domain.lower() not in seen_domains and hop_domain:
                 seen_domains.add(hop_domain.lower())
                 links.append({
                     "name": "VirusTotal (Redirect Domain)",

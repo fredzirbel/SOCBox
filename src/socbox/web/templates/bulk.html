@@ -168,11 +168,13 @@
             rowAnalyzerCount[i] = 0;
         } else if (status === "done") {
             var catMap = {
-                "Safe": "safe", "Uncertain": "uncertain", "Malicious": "malicious",
+                "Nothing Found": "nothing_found",
+                "Could Not Check": "could_not_check",
+                "Uncertain": "uncertain", "Malicious": "malicious",
                 "Malicious File Download": "malicious_download",
                 "Suspicious File Download": "suspicious_download"
             };
-            var cls = catMap[risk] || "safe";
+            var cls = catMap[risk] || "could_not_check";
             cells[2].innerHTML = '<span class="badge badge-status-completed">Done</span>';
             cells[3].innerHTML = '<span class="badge badge-' + cls + '">' + esc(risk) + '</span>';
             cells[4].textContent = confidence ? confidence.toFixed(0) + "%" : "--";
@@ -555,12 +557,12 @@
                 var lines = [];
                 lines.push("=== SOC Box Scan Report ===");
                 lines.push("URL (defanged): " + (rpt.defanged_url || defang(rpt.url)));
-                lines.push("Classification: " + rpt.risk_category + " (" + rpt.confidence.toFixed(0) + "% confidence)");
+                lines.push("Classification: " + rpt.risk_category + (rpt.confidence ? " (" + rpt.confidence.toFixed(0) + "% confidence)" : ""));
                 lines.push("Scanned: " + rpt.timestamp);
                 if (data.ip) lines.push("Resolved IP: " + defang(data.ip));
                 lines.push("Domain: " + (data.domain || ""));
                 lines.push("");
-                lines.push("--- Recommendation ---");
+                lines.push("--- Reason ---");
                 lines.push(rpt.recommendation);
 
                 if (rpt.feed_results && rpt.feed_results.length) {

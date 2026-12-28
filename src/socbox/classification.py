@@ -1,7 +1,7 @@
 """Threat classification for SOC Box.
 
 Assigns one or more *attack-technique* labels to a scanned URL, orthogonal to
-the overall Safe/Uncertain/Malicious verdict produced by ``scoring``. A URL can
+the overall verdict (``socbox.verdict``), which uses them as evidence. A URL can
 carry several classifications at once (e.g. ClickFix + encoded command). Each
 maps to a MITRE ATT&CK technique so analysts can pivot.
 
@@ -153,9 +153,12 @@ def classify(
         ))
 
     # --- Credential phishing (inferred from page-content findings) -------
-    phishing_markers = ("login form", "password", "credential", "brand", "impersonat", "sign in")
-    phishing_ev = [m for m in phishing_markers if m in finding_text]
-    if phishing_ev:
+    # Every login page has a login form. It takes a foreign brand or a foreign
+    # receiver as well to call it phishing.
+    login_ev = _hits(finding_text, ("login form", "password", "credential", "sign in"))
+    fake_ev = _hits(finding_text, ("brand", "impersonat", "submits to external domain"))
+    if login_ev and fake_ev:
+        phishing_ev = login_ev + fake_ev
         out.append(ThreatClassification(
             id="credential_phishing",
             label="Credential Phishing",

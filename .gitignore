@@ -17,6 +17,7 @@ config/local.yaml
 .coverage
 htmlcov/
 screenshots/
+livetest-results/
 
 # Internal roadmap/handoff docs - keep local only
 PROJECT.md

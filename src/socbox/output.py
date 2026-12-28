@@ -12,7 +12,8 @@ from socbox.models import AnalyzerStatus, FeedResult, RiskCategory, ScanReport
 console = Console(force_terminal=True)
 
 CATEGORY_COLORS = {
-    RiskCategory.SAFE: "green",
+    RiskCategory.NOTHING_FOUND: "cyan",
+    RiskCategory.COULD_NOT_CHECK: "white",
     RiskCategory.UNCERTAIN: "yellow",
     RiskCategory.MALICIOUS: "bold red",
     RiskCategory.MALICIOUS_DOWNLOAD: "bold red",
@@ -68,7 +69,10 @@ def _render_score_panel(report: ScanReport) -> None:
     confidence_text = Text(f"{report.confidence:.0f}%", style=f"bold {color}")
     category_text = Text(f"  {report.risk_category.value}", style=color)
 
-    content = Text.assemble("Confidence: ", confidence_text, category_text)
+    if report.confidence:
+        content = Text.assemble("Confidence: ", confidence_text, category_text)
+    else:
+        content = category_text
 
     console.print(Panel(content, border_style=color))
 
@@ -145,7 +149,7 @@ def _render_recommendation(report: ScanReport) -> None:
     console.print(
         Panel(
             report.recommendation,
-            title="[bold]Recommendation[/bold]",
+            title="[bold]Why[/bold]",
             border_style=color,
         )
     )

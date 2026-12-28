@@ -11,6 +11,7 @@ import tldextract
 from Levenshtein import distance as levenshtein_distance
 
 from socbox.analyzers.base import BaseAnalyzer
+from socbox.analyzers.page_content import unmask
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding
 
 
@@ -199,7 +200,9 @@ class URLLexicalAnalyzer(BaseAnalyzer):
                 continue
 
             dist = levenshtein_distance(domain, brand_name)
-            if dist <= 2 and len(domain) >= 4:
+            # Two changes turn one short word into another: gitlab isn't a fake github.
+            close = dist <= (1 if len(brand_name) < 8 else 2)
+            if len(domain) >= 4 and (close or unmask(domain) == unmask(brand_name)):
                 return Finding(
                     description=(
                         f"Possible typosquatting: '{domain}' is {dist} edit(s) "

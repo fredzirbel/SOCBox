@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from playwright.sync_api import Browser, Playwright, sync_playwright
 
+from socbox import egress
 from socbox.analyzers import ALL_ANALYZERS
 from socbox.browser import (
     launch_browser,
@@ -22,15 +23,15 @@ from socbox.browser import (
     set_solve_timeout_ms,
 )
 from socbox.classification import classify
-from socbox.dns_util import compute_host_resolver_rule
 from socbox.models import (
     AnalyzerResult,
     AnalyzerStatus,
-    RiskCategory,
+    PageFacts,
     ScanReport,
 )
-from socbox.scoring import calculate_score, score_breakdown
+from socbox.scoring import score_breakdown
 from socbox.screenshot import capture_multi_screenshots, capture_screenshot
+from socbox.verdict import decide, decide_without_feeds
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ _all_browsers_lock = threading.Lock()
 _all_browsers: list[tuple[Playwright, Browser]] = []
 
 
-def _get_browser(url: str, interactive: bool = False) -> tuple[Playwright, Browser]:
+def _get_browser(interactive: bool = False) -> tuple[Playwright, Browser]:
     """Return the thread-local Playwright + Browser, creating them if needed.
 
     Each worker thread in the scan executor pool maintains its own
@@ -85,7 +86,6 @@ def _get_browser(url: str, interactive: bool = False) -> tuple[Playwright, Brows
     automatically restarted.
 
     Args:
-        url: The URL to scan (used for initial DNS resolution on launch).
         interactive: When True, launch the browser on-screen so an operator
             can solve CAPTCHAs manually (human-in-the-loop mode).
 
@@ -95,24 +95,11 @@ def _get_browser(url: str, interactive: bool = False) -> tuple[Playwright, Brows
     pw = getattr(_tls, "pw", None)
     browser = getattr(_tls, "browser", None)
 
-    # Chromium bakes --host-resolver-rules (and on-screen vs off-screen window
-    # placement) in at launch and cannot change either afterwards. A browser
-    # cached for an earlier URL therefore carries that URL's DNS override (or
-    # none), which makes it unable to reach a new domain that needs a different
-    # DoH-resolved MAP rule - exactly the phishing domains this tool exists to
-    # analyse. Relaunch when the required rule, or the interactive mode, differs
-    # from what the cached browser was launched with.
-    required_rule = compute_host_resolver_rule(url)
-
+    # Window placement (on-screen or off-screen) is fixed when Chromium starts,
+    # so a change of the interactive mode needs a new browser.
     if pw is not None and browser is not None:
-        cached_rule = getattr(_tls, "resolver_rule", "")
-        cached_interactive = getattr(_tls, "interactive", False)
-        if cached_rule != required_rule or cached_interactive != interactive:
-            logger.info(
-                "Browser launch params changed (rule %r->%r, interactive "
-                "%s->%s); relaunching browser",
-                cached_rule, required_rule, cached_interactive, interactive,
-            )
+        if getattr(_tls, "interactive", False) != interactive:
+            logger.info("Interactive mode changed, relaunching browser")
             _close_thread_browser()
             pw = browser = None
         else:
@@ -126,10 +113,9 @@ def _get_browser(url: str, interactive: bool = False) -> tuple[Playwright, Brows
                 pw = browser = None
 
     pw = sync_playwright().start()
-    browser = launch_browser(pw, url, interactive=interactive)
+    browser = launch_browser(pw, interactive=interactive)
     _tls.pw = pw
     _tls.browser = browser
-    _tls.resolver_rule = required_rule
     _tls.interactive = interactive
 
     with _all_browsers_lock:
@@ -160,7 +146,6 @@ def _close_thread_browser() -> None:
             pass
         _tls.pw = None
 
-    _tls.resolver_rule = ""
     _tls.interactive = False
 
 
@@ -261,6 +246,7 @@ def scan_url(
         config.get("interactive", {}).get("session_timeout_ms", 180_000)
     )
     reset_solved_state()
+    egress.configure(config)
     # Emit "action_required" to the stream when a scan hits a CAPTCHA gate, so
     # the web UI can desktop-notify the analyst + open the live solver. No-op
     # for headless/agent scans.
@@ -319,7 +305,7 @@ def scan_url(
     shared_browser = None
     if not passive_only:
         try:
-            _pw, shared_browser = _get_browser(url, interactive=interactive)
+            _pw, shared_browser = _get_browser(interactive=interactive)
         except Exception as exc:
             logger.warning("Failed to get browser: %s", exc)
 
@@ -355,35 +341,28 @@ def scan_url(
 
     screenshot_path = scan_meta.get("screenshot_path", "")
 
-    overall_score, risk_category, confidence = calculate_score(
-        analyzer_results, scan_meta["feed_results"], config,
+    page_facts: PageFacts = scan_meta["page_facts"]
+    if passive_only:
+        page_facts.problem = "The page was not opened (passive scan)."
+
+    # Name the attack techniques (ClickFix, encoded command, phishing, ...).
+    # The verdict uses them, so they come first.
+    classifications = classify(
+        url=url,
+        page_text=page_facts.text,
+        scripts=page_facts.scripts,
+        findings=[f for r in analyzer_results for f in r.findings],
+        file_download=scan_meta.get("file_download"),
+        redirect_chain=scan_meta.get("redirect_chain", []),
+    )
+    verdict = decide(
+        analyzer_results, scan_meta["feed_results"], page_facts,
+        classifications, scan_meta.get("file_download"), config,
     )
 
-    # Override generic labels when the primary threat is a file download -
-    # "Malicious File Download" or "Suspicious File Download" is more
-    # accurate than "Malicious" for payload-delivery URLs.
-    file_dl = scan_meta.get("file_download")
-    if file_dl and file_dl.detected:
-        # If the file hash has VT detections, it's confirmed malicious
-        # regardless of the composite score (the URL-level feeds may not
-        # have indexed the campaign yet).
-        file_has_vt_detections = file_dl.vt_detections > 0
-
-        if risk_category == RiskCategory.MALICIOUS or file_has_vt_detections:
-            risk_category = RiskCategory.MALICIOUS_DOWNLOAD
-            confidence = 100.0
-            # Ensure score reflects malicious classification
-            malicious_min = config.get("scoring", {}).get(
-                "thresholds", {},
-            ).get("malicious", 60)
-            overall_score = max(overall_score, float(malicious_min))
-        else:
-            # Download detected but no VT hits on the file - suspicious.
-            risk_category = RiskCategory.SUSPICIOUS_DOWNLOAD
-            safe_max = config.get("scoring", {}).get(
-                "thresholds", {},
-            ).get("safe", 25) + 1
-            overall_score = max(overall_score, float(safe_max))
+    own_verdict = decide_without_feeds(
+        analyzer_results, page_facts, classifications, scan_meta.get("file_download"), config,
+    )
 
     # Capture multi-screenshots (initial + CTA click)
     multi_screenshots: dict[str, str | None] = {
@@ -402,30 +381,20 @@ def scan_url(
         except Exception as exc:
             logger.error("Multi-screenshot capture failed: %s", exc)
 
-    recommendation = _build_recommendation(risk_category)
-
-    # Classify attack techniques (ClickFix, encoded command, phishing, ...).
-    # Orthogonal to the risk verdict - a URL may carry several, or none.
-    classifications = classify(
-        url=url,
-        page_text=scan_meta.get("page_text", ""),
-        scripts=scan_meta.get("scripts", []),
-        findings=[f for r in analyzer_results for f in r.findings],
-        file_download=scan_meta.get("file_download"),
-        redirect_chain=scan_meta.get("redirect_chain", []),
-    )
-
     # Per-analyzer contribution breakdown for the analyst-facing table.
     breakdown = score_breakdown(
         analyzer_results, scan_meta["feed_results"], config,
     )
+    breakdown["raised_to"] = (
+        verdict.score if verdict.score > breakdown["composite"] + 0.05 else None
+    )
 
     # Emit final score event
     _emit(on_event, "score", {
-        "overall_score": overall_score,
-        "confidence": confidence,
-        "risk_category": risk_category.value,
-        "recommendation": recommendation,
+        "overall_score": verdict.score,
+        "confidence": verdict.confidence,
+        "risk_category": verdict.category.value,
+        "recommendation": verdict.reason,
     })
 
     _emit(on_event, "classifications", {
@@ -436,13 +405,13 @@ def scan_url(
 
     return ScanReport(
         url=url,
-        overall_score=overall_score,
-        risk_category=risk_category,
-        confidence=confidence,
+        overall_score=verdict.score,
+        risk_category=verdict.category,
+        confidence=verdict.confidence,
         analyzer_results=analyzer_results,
         feed_results=scan_meta["feed_results"],
         redirect_chain=scan_meta["redirect_chain"],
-        recommendation=recommendation,
+        recommendation=verdict.reason,
         timestamp=datetime.now(timezone.utc).isoformat(),
         screenshot_path=screenshot_path,
         discovered_links=scan_meta["discovered_links"],
@@ -455,7 +424,8 @@ def scan_url(
             or (scan_meta["redirect_chain"][-1] if scan_meta["redirect_chain"] else "")
             or url
         ),
-        page_text=scan_meta.get("page_text", ""),
+        page_text=page_facts.text,
+        verdict_without_feeds=own_verdict.category.value,
     )
 
 
@@ -531,8 +501,7 @@ def _run_all_analyzers(
         "discovered_links": [],
         "file_download": None,
         "screenshot_path": "",
-        "page_text": "",
-        "scripts": [],
+        "page_facts": PageFacts(),
     }
 
     # Submit thread-safe analyzers to the pool
@@ -630,30 +599,4 @@ def _extract_metadata(
         meta["file_download"] = getattr(analyzer, "last_file_info", None)
 
     if analyzer.name == "Page Content Analysis":
-        meta["page_text"] = getattr(analyzer, "page_text", "")
-        meta["scripts"] = list(getattr(analyzer, "scripts", []))
-
-
-def _build_recommendation(category: RiskCategory) -> str:
-    """Generate a human-readable recommendation based on risk category.
-
-    Args:
-        category: The RiskCategory enum value.
-
-    Returns:
-        A recommendation string for the analyst.
-    """
-    recommendations = {
-        RiskCategory.SAFE: "No significant threat indicators detected.",
-        RiskCategory.UNCERTAIN: "Mixed signals detected.",
-        RiskCategory.MALICIOUS: (
-            "This URL is classified as malicious."
-        ),
-        RiskCategory.MALICIOUS_DOWNLOAD: (
-            "This URL delivers a malicious file download."
-        ),
-        RiskCategory.SUSPICIOUS_DOWNLOAD: (
-            "This URL delivers a suspicious file download."
-        ),
-    }
-    return recommendations.get(category, "Unable to determine risk level.")
+        meta["page_facts"] = getattr(analyzer, "facts", PageFacts())
