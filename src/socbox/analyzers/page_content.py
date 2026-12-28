@@ -361,7 +361,7 @@ class PageContentAnalyzer(BaseAnalyzer):
         if facts.asks_password:
             return ""
         if captcha_stayed_closed():
-            return "The site's CAPTCHA didn't let the browser in. Open the page in your own sandbox."
+            return "The site's CAPTCHA didn't let the browser in. A person has to look."
         if status_code >= 400:
             return f"The site answered with an error (HTTP {status_code})."
         scripts = "\n".join(facts.scripts).lower()
