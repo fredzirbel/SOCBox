@@ -139,6 +139,8 @@ def test_default_fallback_is_headless(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 class _CtxBrowser:
+    version = "159.0.8154.112"
+
     """Captures the kwargs passed to new_context."""
 
     def __init__(self) -> None:

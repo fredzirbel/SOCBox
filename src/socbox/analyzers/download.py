@@ -409,11 +409,11 @@ class DownloadAnalyzer(BaseAnalyzer):
             or ``None`` if nothing useful was detected.
         """
         from socbox.browser import (
-            _INIT_SCRIPT,
-            USER_AGENT,
             get_solved_state,
+            init_script,
             is_human_present,
             navigate_with_bypass,
+            user_agent,
         )
 
         context = None
@@ -424,7 +424,7 @@ class DownloadAnalyzer(BaseAnalyzer):
             ctx_kwargs: dict[str, Any] = {
                 "viewport": {"width": 1280, "height": 720},
                 "ignore_https_errors": True,
-                "user_agent": USER_AGENT,
+                "user_agent": user_agent(browser),
                 "locale": "en-US",
                 "timezone_id": "America/New_York",
                 "accept_downloads": True,
@@ -433,7 +433,7 @@ class DownloadAnalyzer(BaseAnalyzer):
             if solved_state:
                 ctx_kwargs["storage_state"] = solved_state
             context = browser.new_context(**ctx_kwargs)
-            context.add_init_script(_INIT_SCRIPT)
+            context.add_init_script(init_script(browser))
             page = context.new_page()
 
             # Prepare a temp dir for the download

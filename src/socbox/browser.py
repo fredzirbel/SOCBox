@@ -39,11 +39,11 @@ from socbox import egress
 
 logger = logging.getLogger(__name__)
 
-# Realistic Chrome user-agent.
-USER_AGENT = (
+# Many attacks show up only for Windows visitors, so scans say they are one.
+_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/124.0.0.0 Safari/537.36"
+    "Chrome/{version}.0.0.0 Safari/537.36"
 )
 
 # Anti-detection init script injected into every browser context.
@@ -67,8 +67,8 @@ _INIT_SCRIPT = """
         Object.defineProperty(navigator, 'userAgentData', {
             get: () => ({
                 brands: [
-                    {brand: 'Chromium', version: '124'},
-                    {brand: 'Google Chrome', version: '124'},
+                    {brand: 'Chromium', version: '__VERSION__'},
+                    {brand: 'Google Chrome', version: '__VERSION__'},
                     {brand: 'Not-A.Brand', version: '99'}
                 ],
                 mobile: false,
@@ -79,10 +79,10 @@ _INIT_SCRIPT = """
                     model: '',
                     platform: 'Windows',
                     platformVersion: '15.0.0',
-                    uaFullVersion: '124.0.0.0',
+                    uaFullVersion: '__VERSION__.0.0.0',
                     fullVersionList: [
-                        {brand: 'Chromium', version: '124.0.0.0'},
-                        {brand: 'Google Chrome', version: '124.0.0.0'}
+                        {brand: 'Chromium', version: '__VERSION__.0.0.0'},
+                        {brand: 'Google Chrome', version: '__VERSION__.0.0.0'}
                     ]
                 })
             })
@@ -91,6 +91,21 @@ _INIT_SCRIPT = """
 
     window.chrome = {runtime: {}};
 """
+
+
+def _version(browser: Browser) -> str:
+    return browser.version.split(".")[0]
+
+
+def user_agent(browser: Browser) -> str:
+    """Return the browser line for scans, with the version that really runs."""
+    return _USER_AGENT.format(version=_version(browser))
+
+
+def init_script(browser: Browser) -> str:
+    """Return the script that makes a scan's pages see a Windows PC."""
+    return _INIT_SCRIPT.replace("__VERSION__", _version(browser))
+
 
 # Maximum time (ms) to wait for Cloudflare Turnstile to auto-solve.
 _TURNSTILE_TIMEOUT_MS = 15000
@@ -178,6 +193,11 @@ def is_human_present() -> bool:
 def captcha_was_solved() -> bool:
     """Return True if an analyst solved a CAPTCHA during this scan."""
     return getattr(_ctx_tls, "solved_page", None) is not None
+
+
+def captcha_stayed_closed() -> bool:
+    """Return True if an analyst was asked, but the site didn't open."""
+    return getattr(_ctx_tls, "gave_up", False)
 
 
 def get_solved_state() -> dict | None:
@@ -494,15 +514,13 @@ def _takeover_job(
             # browser in the noVNC viewer (rather than a small fixed viewport).
             "no_viewport": True,
             "ignore_https_errors": True,
-            "user_agent": USER_AGENT,
-            "locale": "en-US",
-            "timezone_id": "America/New_York",
         }
         if session_state:
             kwargs["storage_state"] = session_state
 
+        # A person sits in front of this one, so it doesn't pretend to be anything
+        # else. CAPTCHA providers turn away browsers that contradict themselves.
         context = browser.new_context(**kwargs)
-        context.add_init_script(_INIT_SCRIPT)
         page = context.new_page()
 
         try:
@@ -702,7 +720,7 @@ def create_context(browser: Browser) -> BrowserContext:
     kwargs: dict = {
         "viewport": {"width": _VIEWPORT_WIDTH, "height": _VIEWPORT_HEIGHT},
         "ignore_https_errors": True,
-        "user_agent": USER_AGENT,
+        "user_agent": user_agent(browser),
         "locale": "en-US",
         "timezone_id": "America/New_York",
     }
@@ -712,7 +730,7 @@ def create_context(browser: Browser) -> BrowserContext:
         kwargs["storage_state"] = solved_state
 
     context = browser.new_context(**kwargs)
-    context.add_init_script(_INIT_SCRIPT)
+    context.add_init_script(init_script(browser))
     return context
 
 

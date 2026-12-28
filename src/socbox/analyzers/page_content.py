@@ -16,7 +16,7 @@ from bs4 import BeautifulSoup
 
 from socbox import egress
 from socbox.analyzers.base import BaseAnalyzer
-from socbox.browser import GATE_TEXT_LENGTH, captcha_was_solved
+from socbox.browser import GATE_TEXT_LENGTH, captcha_stayed_closed, captcha_was_solved
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding, PageFacts
 
 logger = logging.getLogger(__name__)
@@ -360,6 +360,8 @@ class PageContentAnalyzer(BaseAnalyzer):
         """Return why this page says nothing about the site, or "" if it does."""
         if facts.asks_password:
             return ""
+        if captcha_stayed_closed():
+            return "The site's CAPTCHA didn't let the browser in. Open the page in your own sandbox."
         if status_code >= 400:
             return f"The site answered with an error (HTTP {status_code})."
         scripts = "\n".join(facts.scripts).lower()

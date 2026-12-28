@@ -156,3 +156,12 @@ def test_a_captcha_inside_a_form_needs_nobody(scan) -> None:
     titles, asked, events = scan("/form")
     assert titles == ["Contact", "Contact"]
     assert not asked and not events
+
+
+def test_scans_name_the_browser_version_that_runs() -> None:
+    class _Browser:
+        version = "159.0.8154.112"
+
+    assert "Chrome/159.0.0.0" in browser.user_agent(_Browser())
+    script = browser.init_script(_Browser())
+    assert "'159'" in script and "__VERSION__" not in script and "124" not in script
