@@ -31,7 +31,7 @@
         <strong id="captcha-solver-title">Solve the challenge to continue</strong>
     </div>
     <p id="captcha-solver-help" style="margin:0 0 0.6rem;font-size:0.9rem;opacity:0.85;">
-        A CAPTCHA is blocking this scan. Solve it in the live browser below - the scan resumes automatically once it's solved.
+        A CAPTCHA is blocking this scan. Solve it in the live browser below - the scan goes on by itself once it's solved. If the page has a button to continue, click it too.
     </p>
     <iframe id="captcha-solver-iframe" title="Live browser - solve the CAPTCHA"
             allow="clipboard-read; clipboard-write"
@@ -204,6 +204,12 @@
     es.addEventListener("action_required", function (e) {
         try {
             var d = JSON.parse(e.data);
+            if (d.kind === "captcha_done") {
+                closeCaptchaSolver();
+                var done = document.getElementById("score-label");
+                if (done) done.textContent = "Scanning...";
+                return;
+            }
             var msg = "SOC Box needs you - solve the " + (d.provider || "CAPTCHA") +
                 " for " + defang(d.url || "");
             if (window.Notification && Notification.permission === "granted") {

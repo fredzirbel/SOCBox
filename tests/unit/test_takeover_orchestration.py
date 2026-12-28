@@ -69,7 +69,7 @@ def test_remote_takeover_solve_stashes_clearance_on_success(monkeypatch) -> None
     def _fake_job(url, provider, session_state, timeout_ms):
         handed["session_state"] = session_state
         handed["url"] = url
-        return clearance
+        return {"state": clearance, "url": url, "html": "<p>behind</p>"}
 
     monkeypatch.setattr(browser, "_takeover_job", _fake_job)
     page = _Page({"cookies": [{"name": "PHPSESSID", "value": "1"}]})
@@ -140,7 +140,7 @@ def _patch_nav(monkeypatch, provider: str, solved: bool):
     monkeypatch.setattr(browser, "remote_takeover_solve", _fake_takeover)
     monkeypatch.setattr(
         browser, "_replay_clearance_and_reload",
-        lambda p, u: calls.__setitem__("replay", True),
+        lambda p, u: calls.__setitem__("replay", True) or True,
     )
     # The web path must never fall into the CLI manual-solve.
     monkeypatch.setattr(

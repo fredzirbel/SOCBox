@@ -704,7 +704,7 @@ async def api_scan(request: Request) -> JSONResponse:
         enriched with a tokenised noVNC ``view_url`` so the UI can open the live
         solver pointed at the takeover session.
         """
-        if event_type == "action_required" and human_present:
+        if event_type == "action_required" and human_present and data["kind"] == "captcha":
             token = _issue_takeover_token(solve_ttl)
             data = {**data, "view_url": _build_view_url(token)}
         loop.call_soon_threadsafe(event_queue.put_nowait, (event_type, data))

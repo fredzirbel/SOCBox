@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup
 
 from socbox import egress
 from socbox.analyzers.base import BaseAnalyzer
+from socbox.browser import GATE_TEXT_LENGTH
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding, PageFacts
 
 logger = logging.getLogger(__name__)
@@ -33,8 +34,6 @@ _PROGRAM_SUFFIXES = frozenset({
     ".hta", ".wsf", ".lnk", ".iso", ".img", ".jar", ".dmg", ".pkg", ".apk",
 })
 
-# A page this short that loads a CAPTCHA is only the gate, not the site behind it.
-_GATE_TEXT_LENGTH = 600
 # Nearly every site names these companies for their apps, maps and sign-ins.
 _EVERYDAY_MENTIONS = re.compile(
     r"google (?:play|maps|pay|analytics|calendar|chrome|recaptcha)|(?:apple )?app store"
@@ -367,7 +366,7 @@ class PageContentAnalyzer(BaseAnalyzer):
         # A short sign-in page can load a CAPTCHA too. A gate has no fields to fill in.
         has_field = any(_TEXT_INPUT.match(i.get("type") or "") for i in soup.find_all("input"))
         if (
-            not has_field and len(facts.text) < _GATE_TEXT_LENGTH
+            not has_field and len(facts.text) < GATE_TEXT_LENGTH
             and any(m in scripts for m in _CAPTCHA_MARKERS)
         ):
             return "A CAPTCHA hides the page."

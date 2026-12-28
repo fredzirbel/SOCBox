@@ -17,7 +17,7 @@ SOC Box is a containerized toolbox for SOC analysts - a homepage hub of self-hos
 ## Features
 
 - **URL Scanner** (`/`) - the flagship tool: detonates a suspect link across **8 security analyzers** running concurrently on the URL, network, and content layers, streams results in real time over SSE, and gives a **verdict with a reason** (Malicious / Uncertain / Nothing Found / Could Not Check)
-  - **In-Browser CAPTCHA Solving** - pauses on an un-automatable CAPTCHA and surfaces the live detonation browser to the analyst (CLI on-screen, or transparent self-hosted noVNC takeover in the web UI); clearance is captured once and replayed across the scan
+  - **In-Browser CAPTCHA Solving** - pauses on an un-automatable CAPTCHA and surfaces the live detonation browser to the analyst (CLI on-screen, or transparent self-hosted noVNC takeover in the web UI); asks once per scan, and only when the CAPTCHA hides the page
   - **Playwright-based Screenshot Capture** with URL banner overlay and redirect detection
   - **Active Link Discovery** - clicks sign-in/login buttons to find hidden credential harvesters
   - **File Download Analysis** - detects automatic downloads, computes SHA-1 and SHA-256, queries VirusTotal
