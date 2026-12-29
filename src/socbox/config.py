@@ -8,6 +8,8 @@ from typing import Any
 
 import yaml
 
+from socbox.egress import parse_upstream
+
 # Mapping of environment variable names to config api_keys entries.
 _ENV_KEY_MAP: dict[str, str] = {
     "VIRUSTOTAL_API_KEY": "virustotal",
@@ -196,6 +198,12 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     viewer = os.getenv("SOCBOX_CAPTCHA_VIEWER", "").strip().lower()
     if viewer:
         config.setdefault("interactive", {})["enabled"] = viewer in ("1", "true", "yes")
+
+    # The VPN that scans leave through. A broken setting stops SOC Box right here.
+    upstream = os.getenv("SOCBOX_UPSTREAM_PROXY", "").strip()
+    if upstream:
+        config["egress"] = {**(config.get("egress") or {}), "upstream_proxy": upstream}
+    parse_upstream((config.get("egress") or {}).get("upstream_proxy", ""))
 
     _overlay_auth_secrets(config)
     _validate_scoring_config(config)

@@ -21,19 +21,28 @@
 </style>
 <section class="hero">
     <h1>Scan a URL</h1>
-    <p>Paste a URL below to analyze it across multiple security dimensions.</p>
+    <p>Paste a link or a whole alert. Wrapped and defanged links are fine.</p>
 
     <form action="/scan" method="post" class="scan-form" id="scanForm">
-        <input
-            type="text"
+        <textarea
             name="url"
-            placeholder="https://example.com"
+            rows="1"
+            placeholder="https://example.com, hxxps://example[.]com, or the text of an alert"
+            aria-label="Link or alert"
             required
+            autofocus
             autocomplete="off"
+            spellcheck="false"
             class="url-input"
-        >
+        ></textarea>
         <button type="submit" class="btn btn-primary" id="scanBtn">Scan</button>
     </form>
+    <p class="scan-note">
+        Links are opened from: <strong>{{ route }}</strong>{% if route != "VPN" %}
+        (the site sees the address of this network){% endif %}
+    </p>
+    <p class="scan-error" id="scanError" role="alert" hidden></p>
+    <div class="card link-choice" id="linkChoice" hidden></div>
 
     <div class="spinner" id="spinner" style="display:none;">
         <div class="spinner-ring"></div>
@@ -91,40 +100,104 @@
 {% endif %}
 
 <script>
-    const urlInput = document.querySelector(".url-input");
-    urlInput.addEventListener("paste", function () {
-        requestAnimationFrame(function () { urlInput.value = urlInput.value.trim(); });
+(function () {
+    const input = document.querySelector(".url-input");
+    const button = document.getElementById("scanBtn");
+    const spinner = document.getElementById("spinner");
+    const error = document.getElementById("scanError");
+    const choice = document.getElementById("linkChoice");
+
+    function fit() {
+        input.style.height = "auto";
+        input.style.height = Math.min(input.scrollHeight + 2, 320) + "px";
+    }
+    input.addEventListener("input", fit);
+    input.addEventListener("keydown", function (e) {
+        /* Enter scans, Shift+Enter makes a new line. */
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            document.getElementById("scanForm").requestSubmit();
+        }
     });
-    document.getElementById("scanForm").addEventListener("submit", function (e) {
-        e.preventDefault();
-        const url = urlInput.value.trim();
-        if (!url) return;
 
-        document.getElementById("scanBtn").disabled = true;
-        document.getElementById("spinner").style.display = "flex";
+    function busy(on) {
+        button.disabled = on;
+        spinner.style.display = on ? "flex" : "none";
+    }
 
+    function element(tag, className, text) {
+        const el = document.createElement(tag);
+        el.className = className || "";
+        el.textContent = text || "";
+        return el;
+    }
+
+    /* The text holds several links: let the analyst pick. All of it can come from
+       an attacker, so it only goes into textContent. */
+    function showChoice(data) {
+        choice.replaceChildren(element("h2", "", data.links.length + " links found. Which one?"));
+        const list = element("ul");
+        data.links.forEach(function (link) {
+            const row = element("li");
+            const text = element("div", "link-text");
+            text.append(element("code", "", link.defanged));
+            if (link.unpacked) text.append(element("small", "", "Unpacked from " + link.unpacked));
+            const scan = element("button", "btn btn-sm", "Scan");
+            scan.type = "button";
+            scan.addEventListener("click", function () { start(link.pasted, data.alert); });
+            row.append(text, scan);
+            list.append(row);
+        });
+        choice.append(list);
+        if (data.left_out.length) {
+            choice.append(element("p", "scan-note",
+                "Left out, links of the alert portal: " + data.left_out.join(", ")));
+        }
+        const all = element("button", "btn btn-primary", "Send all to Bulk Scan");
+        all.type = "button";
+        all.addEventListener("click", function () {
+            try { sessionStorage.setItem("socbox-bulk", input.value); } catch (e) {}
+            window.location.href = "/bulk";
+        });
+        choice.append(all);
+        choice.hidden = false;
+    }
+
+    function start(text, alertFields) {
+        busy(true);
+        error.hidden = true;
+        choice.hidden = true;
         fetch("/api/scan", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             /* human_present: a single analyst is watching this scan, so if it
                hits an un-automatable CAPTCHA the live noVNC solver can open. */
-            body: JSON.stringify({url: url, human_present: true}),
+            body: JSON.stringify({url: text, alert: alertFields, human_present: true}),
         })
         .then(function (r) { return r.json(); })
         .then(function (data) {
             if (data.scan_id) {
                 window.location.href = "/results/" + data.scan_id + "?stream=1";
-            } else {
-                alert(data.error || "Scan failed");
-                document.getElementById("scanBtn").disabled = false;
-                document.getElementById("spinner").style.display = "none";
+                return;
             }
+            busy(false);
+            if (data.links) { showChoice(data); return; }
+            error.textContent = data.error || "The scan could not start.";
+            error.hidden = false;
         })
         .catch(function (err) {
-            alert("Request failed: " + err.message);
-            document.getElementById("scanBtn").disabled = false;
-            document.getElementById("spinner").style.display = "none";
+            busy(false);
+            error.textContent = "SOC Box doesn't answer: " + err.message;
+            error.hidden = false;
         });
+    }
+
+    document.getElementById("scanForm").addEventListener("submit", function (e) {
+        e.preventDefault();
+        if (input.value.trim()) start(input.value);
     });
+    /* Coming back with the browser's back button */
+    window.addEventListener("pageshow", function () { busy(false); fit(); });
+})();
 </script>
 {% endblock %}

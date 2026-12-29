@@ -17,6 +17,7 @@ from typing import Any
 
 import tldextract
 
+from socbox.alert import refang
 from socbox.web.escalation import _kql_str
 
 _LOOKBACK = "7d"
@@ -26,17 +27,6 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 # The indicator buckets we classify into, in stable display order.
 _TYPES = ("ips", "domains", "urls", "sha256", "sha1", "md5", "emails")
-
-
-def _clean_token(tok: str) -> str:
-    """Refang a token and strip wrapping punctuation."""
-    t = (tok or "").strip().strip("<>()[]{}\"',;")
-    t = (
-        t.replace("[.]", ".").replace("(.)", ".").replace("[:]", ":")
-        .replace("[at]", "@").replace("(at)", "@")
-        .replace("hxxps://", "https://").replace("hxxp://", "http://")
-    )
-    return t
 
 
 def classify_indicators(text: str) -> dict[str, list[str]]:
@@ -57,8 +47,8 @@ def classify_indicators(text: str) -> dict[str, list[str]]:
             seen[kind].add(value)
             buckets[kind].append(value)
 
-    for raw in re.split(r"[\s,;]+", text or ""):
-        tok = _clean_token(raw)
+    for raw in re.split(r"[\s,;]+", refang(text or "")):
+        tok = raw.strip("<>()[]{}\"'")
         if not tok:
             continue
 
