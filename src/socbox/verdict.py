@@ -52,9 +52,15 @@ def outside_evidence(
     found = []
     if download is not None and download.vt_detections > 0:
         found.append(Evidence(
-            "malware", True,
+            # One or two engines are often wrong about a new or rare program.
+            "malware", download.vt_detections >= 3,
             f"VirusTotal knows the file as malicious "
             f"({download.vt_detections} of {download.vt_total_engines} engines).",
+            "T1204.002",
+        ))
+    if download is not None and download.urlhaus_name:
+        found.append(Evidence(
+            "malware", True, f"URLhaus knows the file as malware ({download.urlhaus_name}).",
             "T1204.002",
         ))
     found += [
@@ -95,6 +101,10 @@ def _decide(
     malicious_from = float(config.get("scoring", {}).get("thresholds", {}).get("malicious", 60))
     proof = ranked[0].reason if ranked and ranked[0].proof else ""
 
+    # A file that SOC Box could read and that holds nothing risky is like a harmless page.
+    if download is not None and download.harmless:
+        download = None
+
     if download is not None and (proof or category is RiskCategory.MALICIOUS):
         return Verdict(
             max(score, malicious_from), RiskCategory.MALICIOUS_DOWNLOAD,
@@ -108,7 +118,7 @@ def _decide(
     if download is not None:
         return Verdict(
             max(score, _HINT_SCORE), RiskCategory.SUSPICIOUS_DOWNLOAD, confidence,
-            _download_reason(download),
+            ranked[0].reason if ranked else _download_reason(download),
         )
     if ranked:
         return Verdict(max(score, _HINT_SCORE), RiskCategory.UNCERTAIN, 50.0, ranked[0].reason)

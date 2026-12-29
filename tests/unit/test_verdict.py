@@ -119,7 +119,7 @@ def test_clickfix(html: str) -> None:
 
 def test_an_article_about_clickfix_is_not_an_attack() -> None:
     article = CLICKFIX + "<p>Defenders look at the RunMRU key and the clipboard.</p>" * 40
-    assert _judge(article).category is RiskCategory.UNCERTAIN
+    assert _judge(article).category is RiskCategory.NOTHING_FOUND
 
 
 def test_a_copy_button_is_not_an_attack() -> None:

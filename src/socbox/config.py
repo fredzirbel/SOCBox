@@ -33,6 +33,7 @@ _EXPECTED_FEED_WEIGHT_KEYS = {
     "VirusTotal",
     "Google Safe Browsing",
     "AbuseIPDB",
+    "URLhaus",
 }
 
 

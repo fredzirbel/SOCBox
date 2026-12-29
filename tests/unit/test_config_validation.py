@@ -19,9 +19,10 @@ def _base_config() -> dict:
             "thresholds": {"safe": 25, "malicious": 60},
             "blend": {"analyzer_weight": 0.45, "feed_weight": 0.55},
             "feed_weights": {
-                "VirusTotal": 40,
-                "Google Safe Browsing": 35,
-                "AbuseIPDB": 25,
+                "VirusTotal": 35,
+                "Google Safe Browsing": 30,
+                "AbuseIPDB": 20,
+                "URLhaus": 15,
             },
         }
     }
