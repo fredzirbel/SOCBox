@@ -43,7 +43,7 @@ def test_the_screens_of_a_visit(chrome, monkeypatch, live) -> None:
     page.goto("http://socbox.test/results/demo")
     page.wait_for_selector(".multi-screenshot-label >> nth=1")
     labels = page.locator(".multi-screenshot-label").all_text_contents()
-    assert labels == ["Initial Page", f'Clicked "{HOSTILE}"']
+    assert labels == ["Opened the link", f'Clicked "{HOSTILE}"']
     page.wait_for_timeout(200)
     assert page.title() != "owned"
     assert page.locator("img[src=x]").count() == 0

@@ -1,31 +1,29 @@
-"""KQL hunting-query generator for SOC Box.
+"""KQL hunting queries for Microsoft Defender XDR and Microsoft Sentinel.
 
-Produces ready-to-paste KQL hunting queries (Microsoft Defender XDR advanced
-hunting + Azure Sentinel) tailored to what a scan found:
+``generate_kql_queries`` picks the queries that fit the kind of attack and fills in all
+indicators of a scan. The small builders are shared with the KQL tool (``socbox.web.kql``).
 
-- Any URL → URL-click and email-delivery queries on the pasted and the landing domain.
-- Phishing / malicious URL → an anomalous sign-in query (UPN-driven).
-- Malicious / suspicious file download → endpoint queries pivoting on the
-  file's SHA-256 / filename and the hosting domain/IP, plus the delivery queries.
-
-The escalation write-up itself is produced by the SOC's separate investigative
-agent, so SOC Box no longer generates it.
+Tables and columns were checked against the schema pages on learn.microsoft.com in
+December 2026: UrlClickEvents, EmailUrlInfo, EmailEvents, DeviceNetworkEvents,
+DeviceFileEvents, DeviceProcessEvents, DeviceRegistryEvents, CloudAppEvents,
+EntraIdSignInEvents (it replaced AADSignInEventsBeta in October 2026), SigninLogs, AuditLogs.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
+from urllib.parse import urlsplit
 
-# Risk categories (RiskCategory.value) that indicate a file download.
-_DOWNLOAD_CATEGORIES = {"Malicious File Download", "Suspicious File Download"}
+from socbox.models import RiskCategory, ScanReport
 
-# Placeholder the UI live-substitutes with the analyst's UPN.
-UPN_PLACEHOLDER = "<UPN>"
+LOOKBACK = "7d"
 
-
-def _kql(name: str, description: str, query: str) -> dict[str, str]:
-    """Build a KQL query dict in the shape the UI expects."""
-    return {"name": name, "description": description, "query": query}
+_SHELLS = (
+    "powershell", "pwsh", "cmd", "mshta", "msiexec", "rundll32", "regsvr32", "wscript",
+    "cscript", "curl", "certutil", "bitsadmin", "conhost", "wt",
+)
+_GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 def _kql_str(value: str) -> str:
@@ -46,156 +44,335 @@ def _kql_str(value: str) -> str:
     )
 
 
-def _url_delivery_queries(domains: list[str]) -> list[dict[str, str]]:
-    """URL-click + email-delivery queries - relevant to any scanned URL."""
-    names = " or ".join(f"'{d}'" for d in domains)
-    matches = " or ".join(f'Url contains "{_kql_str(d)}"' for d in domains)
+def kql_list(values: list[str]) -> str:
+    """Render values as a quoted, escaped KQL ``in``/``has_any`` list body."""
+    return ", ".join(f'"{_kql_str(v)}"' for v in values)
+
+
+def kql(name: str, description: str, query: str, platform: str = "Defender XDR") -> dict[str, str]:
+    """Build a query dict in the shape the UI expects."""
+    return {"name": name, "description": description, "query": query, "platform": platform}
+
+
+# --- Builders, also used by the KQL tool -------------------------------------
+
+
+def url_clicks(targets: list[str]) -> dict[str, str]:
+    return kql(
+        "URL clicks (Safe Links)",
+        "Who clicked a link to one of the addresses, and if Safe Links let them through.",
+        f"UrlClickEvents\n{_clicked(targets)}\n"
+        "| project Timestamp, AccountUpn, Url, ActionType, IsClickedThrough, Workload, "
+        "IPAddress, NetworkMessageId\n"
+        "| sort by Timestamp desc",
+    )
+
+
+def _clicked(targets: list[str]) -> str:
+    values = kql_list(targets)
+    return (
+        f"| where Timestamp > ago({LOOKBACK})\n"
+        f"| where Url has_any ({values}) or UrlChain has_any ({values})"
+    )
+
+
+def email_delivery(targets: list[str]) -> dict[str, str]:
+    return kql(
+        "Email delivery",
+        "Emails with a link to one of the addresses: sender, recipients and where they are now.",
+        "EmailUrlInfo\n"
+        f"| where Timestamp > ago({LOOKBACK})\n"
+        f"| where Url has_any ({kql_list(targets)})\n"
+        "| distinct NetworkMessageId, Url\n"
+        f"| join kind=inner (EmailEvents | where Timestamp > ago({LOOKBACK})) "
+        "on NetworkMessageId\n"
+        "| project Timestamp, SenderFromAddress, SenderIPv4, RecipientEmailAddress, Subject, "
+        "DeliveryAction, LatestDeliveryLocation, Url, NetworkMessageId\n"
+        "| sort by Timestamp desc",
+    )
+
+
+def email_from(sender: list[str], ips: list[str]) -> dict[str, str]:
+    tests = []
+    if sender:
+        tests += [f"SenderFromAddress in~ ({kql_list(sender)})",
+                  f"SenderMailFromAddress in~ ({kql_list(sender)})"]
+    if ips:
+        tests += [f"SenderIPv4 in ({kql_list(ips)})", f"SenderIPv6 in~ ({kql_list(ips)})"]
+    return kql(
+        "Email from sender(s)",
+        "All emails from the sender, also those with another link.",
+        "EmailEvents\n"
+        f"| where Timestamp > ago({LOOKBACK})\n"
+        f"| where {' or '.join(tests)}\n"
+        "| project Timestamp, SenderFromAddress, SenderIPv4, RecipientEmailAddress, Subject, "
+        "DeliveryAction, ThreatTypes, NetworkMessageId\n"
+        "| sort by Timestamp desc",
+    )
+
+
+def connections(hosts: list[str], ips: list[str]) -> dict[str, str]:
+    tests = []
+    if hosts:
+        tests.append(f"RemoteUrl has_any ({kql_list(hosts)})")
+    if ips:
+        tests.append(f"RemoteIP in~ ({kql_list(ips)})")
+    return kql(
+        "Endpoint connections",
+        "Devices that connected to one of the addresses, also without a click in an email.",
+        "DeviceNetworkEvents\n"
+        f"| where Timestamp > ago({LOOKBACK})\n"
+        f"| where {' or '.join(tests)}\n"
+        "| project Timestamp, DeviceName, InitiatingProcessAccountName, "
+        "InitiatingProcessFileName, RemoteUrl, RemoteIP, RemotePort, ActionType\n"
+        "| sort by Timestamp desc",
+    )
+
+
+def file_on_disk(test: str) -> dict[str, str]:
+    return kql(
+        "File on disk", "Devices where the file was created or downloaded.",
+        "DeviceFileEvents\n"
+        f"| where Timestamp > ago({LOOKBACK})\n"
+        f"| where {test}\n"
+        "| project Timestamp, DeviceName, InitiatingProcessAccountName, "
+        "FileName, FolderPath, SHA256, FileOriginUrl, ActionType\n"
+        "| sort by Timestamp desc",
+    )
+
+
+def file_execution(test: str) -> dict[str, str]:
+    return kql(
+        "File execution", "Devices where the file was started.",
+        "DeviceProcessEvents\n"
+        f"| where Timestamp > ago({LOOKBACK})\n"
+        f"| where {test}\n"
+        "| project Timestamp, DeviceName, AccountName, FileName, "
+        "ProcessCommandLine, SHA256, InitiatingProcessFileName\n"
+        "| sort by Timestamp desc",
+    )
+
+
+# --- Queries of a scan -------------------------------------------------------
+
+
+def _new_signins(let: str, users: str) -> dict[str, str]:
+    return kql(
+        "Sign-ins from new addresses",
+        "Successful sign-ins from IP addresses that the user didn't use in the 30 days before.",
+        f"{let}let Known = SigninLogs\n"
+        "| where TimeGenerated between (ago(37d) .. ago(7d))\n"
+        f"| where UserPrincipalName in~ ({users}) and ResultType == \"0\"\n"
+        "| distinct UserPrincipalName, IPAddress;\n"
+        "SigninLogs\n"
+        f"| where TimeGenerated > ago({LOOKBACK})\n"
+        f"| where UserPrincipalName in~ ({users}) and ResultType == \"0\"\n"
+        "| join kind=leftanti Known on UserPrincipalName, IPAddress\n"
+        "| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, Location, "
+        "UserAgent, RiskLevelDuringSignIn, SessionId\n"
+        "| sort by TimeGenerated desc",
+        "Sentinel",
+    )
+
+
+def _session_reuse(let: str, users: str) -> dict[str, str]:
+    return kql(
+        "Session used from several addresses",
+        "One signed-in session that shows up at more than one IP address: a sign of a stolen "
+        "session. Phones and VPNs change addresses too, so compare country and browser. "
+        "The table needs Entra ID P2.",
+        f"{let}EntraIdSignInEvents\n"
+        f"| where Timestamp > ago({LOOKBACK})\n"
+        f"| where AccountUpn in~ ({users}) and ErrorCode == 0 and isnotempty(SessionId)\n"
+        "| summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), "
+        "Addresses = make_set(IPAddress, 20), Countries = make_set(Country, 20), "
+        "Browsers = make_set(UserAgent, 20) by AccountUpn, SessionId\n"
+        "| where array_length(Addresses) > 1\n"
+        "| sort by LastSeen desc",
+    )
+
+
+def _inbox_rules(let: str, users: str) -> dict[str, str]:
+    return kql(
+        "Inbox rules and forwarding",
+        "New or changed inbox rules and mailbox settings. Attackers hide or forward mail "
+        "with them.",
+        f"{let}CloudAppEvents\n"
+        f"| where Timestamp > ago({LOOKBACK})\n"
+        '| where ActionType in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules", '
+        '"Set-Mailbox")\n'
+        "| extend User = tostring(RawEventData.UserId)\n"
+        f"| where User in~ ({users})\n"
+        "| project Timestamp, User, ActionType, IPAddress, CountryCode, "
+        "Rule = RawEventData.Parameters\n"
+        "| sort by Timestamp desc",
+    )
+
+
+def _mfa_changes(let: str, users: str) -> dict[str, str]:
+    return kql(
+        "MFA methods added",
+        "New or changed sign-in methods. With one of their own, attackers come back after a "
+        "password reset.",
+        f"{let}AuditLogs\n"
+        f"| where TimeGenerated > ago({LOOKBACK})\n"
+        '| where ActivityDisplayName in ("User registered security info", '
+        '"User registered all required security info", "User updated security info", '
+        '"User changed default security info", "Admin registered security info")\n'
+        "| extend User = tostring(TargetResources[0].userPrincipalName), "
+        "By = tostring(InitiatedBy.user.userPrincipalName), "
+        "FromIP = tostring(InitiatedBy.user.ipAddress)\n"
+        f"| where User in~ ({users})\n"
+        "| project TimeGenerated, User, ActivityDisplayName, By, FromIP, ResultDescription\n"
+        "| sort by TimeGenerated desc",
+        "Sentinel",
+    )
+
+
+def _device_code() -> list[dict[str, str]]:
     return [
-        _kql(
-            "URL Clicks",
-            f"Users who clicked URLs containing {names} in the last 7 days "
-            "(Defender for Office Safe Links).",
-            "UrlClickEvents\n"
-            "| where Timestamp > ago(7d)\n"
-            f"| where {matches}\n"
-            "| summarize ClickCount = count() by AccountUpn, Url, ActionType\n"
-            "| sort by ClickCount desc",
+        kql(
+            "Device code sign-ins",
+            "All sign-ins with a device code. Compare them with the users who clicked. "
+            "The IP address is often the attacker's.",
+            "SigninLogs\n"
+            f"| where TimeGenerated > ago({LOOKBACK})\n"
+            '| where AuthenticationProtocol == "deviceCode"\n'
+            "| project TimeGenerated, UserPrincipalName, AppDisplayName, ResourceDisplayName, "
+            "IPAddress, Location, UserAgent, ResultType, ResultDescription, SessionId\n"
+            "| sort by TimeGenerated desc",
+            "Sentinel",
         ),
-        _kql(
-            "Email Delivery",
-            f"Emails that delivered URLs containing {names} in the last 7 "
-            "days, with sender + recipient scope.",
-            "EmailUrlInfo\n"
-            "| where Timestamp > ago(7d)\n"
-            f"| where {matches}\n"
-            "| join kind=inner (EmailEvents | where Timestamp > ago(7d)) "
-            "on NetworkMessageId\n"
-            "| summarize EmailCount = count() by "
-            "SenderFromAddress, RecipientEmailAddress, Subject, NetworkMessageId\n"
-            "| sort by EmailCount desc",
+        kql(
+            "Devices registered",
+            "New devices in Entra ID. Attackers register one to keep their access.",
+            "AuditLogs\n"
+            f"| where TimeGenerated > ago({LOOKBACK})\n"
+            '| where ActivityDisplayName in ("Register device", '
+            '"Add registered owner to device")\n'
+            "| project TimeGenerated, ActivityDisplayName, Result, InitiatedBy, TargetResources\n"
+            "| sort by TimeGenerated desc",
+            "Sentinel",
         ),
     ]
 
 
-def _signin_query() -> dict[str, str]:
-    """Anomalous / failed sign-in hunt for the affected user (UPN-driven)."""
-    return _kql(
-        "Anomalous Sign-in",
-        f"Failed and risky sign-ins for the affected user in the last 7 days. "
-        f"{UPN_PLACEHOLDER} is auto-filled from the UPN field above.",
-        "SigninLogs\n"
-        "| where TimeGenerated > ago(7d)\n"
-        f'| where UserPrincipalName == "{UPN_PLACEHOLDER}"\n'
-        '| where ResultType != "0" or RiskLevelDuringSignIn in ("high", "medium")\n'
-        "| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, "
-        "Location, ResultType, ResultDescription, RiskLevelDuringSignIn\n"
+def _app_consent(app_ids: list[str]) -> list[dict[str, str]]:
+    queries = [kql(
+        "Consent to an application",
+        "Who gave an app access to their account, and to which app.",
+        "AuditLogs\n"
+        f"| where TimeGenerated > ago({LOOKBACK})\n"
+        '| where OperationName == "Consent to application"\n'
+        "| extend User = tostring(InitiatedBy.user.userPrincipalName), "
+        "FromIP = tostring(InitiatedBy.user.ipAddress), "
+        "App = tostring(TargetResources[0].displayName)\n"
+        "| project TimeGenerated, User, FromIP, App, Result, TargetResources, "
+        "AdditionalDetails\n"
         "| sort by TimeGenerated desc",
-    )
-
-
-def _download_queries(
-    file_download: dict[str, Any] | None,
-    domains: list[str],
-    resolved_ip: str,
-) -> list[dict[str, str]]:
-    """Endpoint (Defender XDR Device*) queries for a downloaded file.
-
-    Each query is only emitted when the pivot it needs is available, so a
-    Cloudflare-blocked download with no captured file still gets the
-    domain/IP network query.
-    """
-    fd = file_download or {}
-    sha256 = _kql_str((fd.get("sha256") or "").strip())
-    filename = _kql_str((fd.get("filename") or "").strip())
-
-    # Build the "SHA256 == ... or FileName =~ ..." predicate from whatever we have.
-    file_preds: list[str] = []
-    if sha256:
-        file_preds.append(f'SHA256 == "{sha256}"')
-    if filename:
-        file_preds.append(f'FileName =~ "{filename}"')
-    file_filter = " or ".join(file_preds)
-
-    queries: list[dict[str, str]] = []
-
-    if file_filter:
-        queries.append(_kql(
-            "File on Disk",
-            "Devices where this file was created/downloaded in the last 7 days.",
-            "DeviceFileEvents\n"
-            "| where Timestamp > ago(7d)\n"
-            f"| where {file_filter}\n"
-            "| project Timestamp, DeviceName, InitiatingProcessAccountName, "
-            "FileName, FolderPath, SHA256, ActionType\n"
-            "| sort by Timestamp desc",
+        "Sentinel",
+    )]
+    if app_ids:
+        queries.append(kql(
+            "Sign-ins to the app", "Who signed in to the app that the link asks access for.",
+            "SigninLogs\n"
+            f"| where TimeGenerated > ago({LOOKBACK})\n"
+            f"| where AppId in~ ({kql_list(app_ids)})\n"
+            "| project TimeGenerated, UserPrincipalName, AppDisplayName, AppId, IPAddress, "
+            "Location, ResultType, ResultDescription\n"
+            "| sort by TimeGenerated desc",
+            "Sentinel",
         ))
-        queries.append(_kql(
-            "File Execution",
-            "Devices where this file was executed in the last 7 days.",
-            "DeviceProcessEvents\n"
-            "| where Timestamp > ago(7d)\n"
-            f"| where {file_filter}\n"
-            "| project Timestamp, DeviceName, AccountName, FileName, "
-            "ProcessCommandLine, SHA256, InitiatingProcessFileName\n"
-            "| sort by Timestamp desc",
-        ))
-
-    # Network query keys off the hosting domain / resolved IP.
-    net_preds = [f'RemoteUrl has "{_kql_str(d)}"' for d in domains]
-    if resolved_ip:
-        net_preds.append(f'RemoteIP == "{_kql_str(resolved_ip)}"')
-    if net_preds:
-        queries.append(_kql(
-            "Host Connections",
-            "Devices that connected to the file's hosting domain/IP in the "
-            "last 7 days (download source / possible C2).",
-            "DeviceNetworkEvents\n"
-            "| where Timestamp > ago(7d)\n"
-            f"| where {' or '.join(net_preds)}\n"
-            "| project Timestamp, DeviceName, InitiatingProcessAccountName, "
-            "RemoteUrl, RemoteIP, RemotePort, ActionType\n"
-            "| sort by Timestamp desc",
-        ))
-
     return queries
 
 
+def _pasted_commands(commands: list[str], hosts: list[str]) -> list[dict[str, str]]:
+    # Windows replaces the first word with the full path of the program.
+    parts = [c.partition(" ")[2].strip()[:80] for c in commands]
+    tests = [f'ProcessCommandLine contains "{_kql_str(p)}"' for p in parts if len(p) >= 8][:3]
+    if hosts:
+        tests.append(f"ProcessCommandLine has_any ({kql_list(hosts)})")
+    queries = [kql(
+        "Commands in the Run dialog",
+        "What users typed or pasted into Windows + R and that starts a shell. "
+        "Commands pasted into a terminal or the Explorer address bar don't show here.",
+        "DeviceRegistryEvents\n"
+        f"| where Timestamp > ago({LOOKBACK})\n"
+        '| where RegistryKey has "RunMRU"\n'
+        f"| where RegistryValueData has_any ({kql_list([*_SHELLS, *hosts])})\n"
+        "| project Timestamp, DeviceName, InitiatingProcessAccountName, RegistryValueName, "
+        "RegistryValueData\n"
+        "| sort by Timestamp desc",
+    )]
+    if tests:
+        queries.append(kql(
+            "Pasted command started", "Processes with the command or the addresses of the page.",
+            "DeviceProcessEvents\n"
+            f"| where Timestamp > ago({LOOKBACK})\n"
+            f"| where {' or '.join(tests)}\n"
+            "| project Timestamp, DeviceName, AccountUpn, AccountName, FileName, "
+            "ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine\n"
+            "| sort by Timestamp desc",
+        ))
+    return queries
+
+
+def _without_scheme(url: str) -> str:
+    return url.partition("://")[2] or url
+
+
 def generate_kql_queries(
-    domain: str,
-    url: str,
-    *,
-    landing_domain: str = "",
-    category: str = "",
-    file_download: dict[str, Any] | None = None,
-    resolved_ip: str = "",
+    report: ScanReport, alert: dict[str, Any] | None = None, user: str | None = None,
 ) -> list[dict[str, str]]:
-    """Generate verdict- and artifact-aware KQL hunting queries.
+    """Return the queries for a finished scan, each with name, description, query, platform.
 
-    Args:
-        domain: The domain from the scanned URL (e.g. ``"evil.com"``).
-        url: The full scanned URL (kept for future per-URL queries).
-        landing_domain: The domain of the page that the link led to. The queries
-            cover both, because clicks and connections can show either.
-        category: The scan verdict (``RiskCategory.value``) - selects the
-            query set (download verdicts get endpoint queries instead of a
-            sign-in query).
-        file_download: File-download metadata (``sha256`` / ``filename``) used
-            to pivot the endpoint queries; ``None`` for non-download scans.
-        resolved_ip: The resolved host IP, used by the network query.
-
-    Returns:
-        A list of dicts with keys ``name``, ``description``, and ``query``.
+    *alert* is what is known from the alert (user, sender, sender_ip). *user* replaces the
+    user of the alert. Without one, the account queries look at everybody who clicked.
     """
-    is_download = category in _DOWNLOAD_CATEGORIES
+    alert = alert or {}
+    user = str((alert.get("user") if user is None else user) or "").strip()
+    values: dict[str, list[str]] = {}
+    for row in report.indicators:
+        values.setdefault(row["kind"], []).append(row["value"])
+    hosts = values.get("domain", []) + values.get("host", [])
+    ips = values.get("ip", [])
+    app_ids = [v for v in values.get("app id", []) if _GUID.fullmatch(v)]
+    targets = hosts + ips + app_ids + [_without_scheme(u) for u in values.get("url", [])]
+    if not targets:
+        link = urlsplit(report.url)
+        targets = [f"{link.hostname or ''}{link.path.rstrip('/')}" or report.url]
 
-    # URL-click + email-delivery queries apply to every scanned URL (and to
-    # downloads too - the file arrived via a link/email).
-    domains = [d for d in dict.fromkeys((domain, landing_domain)) if d]
-    queries = _url_delivery_queries(domains)
+    queries = [url_clicks(targets), email_delivery(targets)]
+    sender, sender_ip = (str(alert.get(k) or "").strip() for k in ("sender", "sender_ip"))
+    if sender or sender_ip:
+        queries.append(email_from([sender] if sender else [], [sender_ip] if sender_ip else []))
+    if report.risk_category is RiskCategory.NOTHING_FOUND:
+        return queries
+    if hosts or ips:
+        queries.append(connections(hosts, ips))
 
-    if is_download:
-        queries.extend(_download_queries(file_download, domains, resolved_ip))
-    else:
-        queries.append(_signin_query())
-
+    let, users = "", kql_list([user])
+    if not user:
+        let = f"let Users = UrlClickEvents\n{_clicked(targets)}\n| distinct AccountUpn;\n"
+        users = "Users"
+    kind = report.attack_type
+    file = report.file_download
+    if kind == "device_code":
+        queries += _device_code()
+    if kind == "consent":
+        queries += _app_consent(app_ids)
+    if kind in ("phishing", "aitm", "device_code") or (not kind and file is None):
+        queries.append(_new_signins(let, users))
+    if kind == "aitm":
+        queries.append(_session_reuse(let, users))
+    if kind in ("phishing", "aitm", "device_code", "consent"):
+        queries.append(_inbox_rules(let, users))
+    if kind in ("phishing", "aitm"):
+        queries.append(_mfa_changes(let, users))
+    if kind == "clickfix":
+        queries += _pasted_commands(values.get("command", []), hosts)
+    if file is not None and (file.sha256 or file.filename):
+        tests = [f'SHA256 =~ "{_kql_str(file.sha256)}"'] if file.sha256 else []
+        tests += [f'FileName =~ "{_kql_str(file.filename)}"'] if file.filename else []
+        queries += [file_on_disk(" or ".join(tests)), file_execution(" or ".join(tests))]
     return queries

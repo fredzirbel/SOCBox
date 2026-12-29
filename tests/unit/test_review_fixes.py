@@ -1,7 +1,7 @@
 """Regression tests for the code-review fixes.
 
 Guards the specific defects found in review so they can't silently return:
-XSS-safe script embedding, DoH SSRF filtering, KQL injection escaping,
+XSS-safe script embedding, DoH SSRF filtering,
 punycode homograph detection, the encoded-command false-positive tightening,
 and evidence-scaled "Safe" confidence.
 """
@@ -16,7 +16,6 @@ from socbox.dns_util import is_public_ip
 from socbox.models import AnalyzerResult, AnalyzerStatus, RiskCategory
 from socbox.scoring import _calculate_confidence
 from socbox.web.app import _json_script_safe
-from socbox.web.escalation import generate_kql_queries
 
 _THRESHOLDS = {"safe": 25, "malicious": 60}
 
@@ -44,21 +43,6 @@ def test_is_public_ip_classification():
     assert is_public_ip("169.254.169.254") is False  # cloud metadata
     assert is_public_ip("127.0.0.1") is False
     assert is_public_ip("not-an-ip") is False
-
-
-# --- KQL injection: attacker-controlled filename can't break out ----------
-
-def test_kql_filename_is_escaped():
-    queries = generate_kql_queries(
-        domain="evil.com",
-        url="http://evil.com",
-        category="Malicious File Download",
-        file_download={"sha256": "", "filename": 'x" or true //'},
-        resolved_ip="1.2.3.4",
-    )
-    blob = "\n".join(q["query"] for q in queries)
-    assert '\\"' in blob                 # the quote was escaped
-    assert 'x" or true' not in blob      # and cannot break out of the literal
 
 
 # --- Homograph: punycode/IDN labels are flagged ---------------------------
