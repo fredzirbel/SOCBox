@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
-from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 import tldextract
 from bs4 import BeautifulSoup
@@ -18,12 +17,6 @@ from socbox.models import AnalyzerResult, AnalyzerStatus, Finding, PageFacts
 from socbox.visit import Screen, Visit
 
 _PASSWORD = re.compile(r"^\s*password\s*$", re.IGNORECASE)
-
-# File types that run something when a visitor opens them.
-_PROGRAM_SUFFIXES = frozenset({
-    ".exe", ".msi", ".msix", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse",
-    ".hta", ".wsf", ".lnk", ".iso", ".img", ".jar", ".dmg", ".pkg", ".apk",
-})
 
 # Nearly every site names these companies for their apps, maps and sign-ins.
 _EVERYDAY_MENTIONS = re.compile(
@@ -108,7 +101,6 @@ class PageContentAnalyzer(VisitAnalyzer):
             hostname.endswith("." + host) for host in config.get("free_hosts", []) or []
         )
         facts.form_target = self._foreign_form_target(soup, hostname, password_only=True)
-        facts.program_link = self._program_link(soup)
         facts.problem = self._page_problem(soup, facts, screen, visit)
 
         facts.findings = [finding for finding in (
@@ -213,18 +205,6 @@ class PageContentAnalyzer(VisitAnalyzer):
             return "A CAPTCHA hides the page."
         if len(facts.text) < 20 and soup.find(["input", "img", "canvas", "video", "svg"]) is None:
             return "The page is empty."
-        return ""
-
-    @staticmethod
-    def _program_link(soup: BeautifulSoup) -> str:
-        """Return the file name of the first program that the page links to."""
-        for link in soup.find_all("a", href=True):
-            try:
-                path = PurePosixPath(unquote(urlparse(link["href"]).path))
-            except ValueError:
-                continue
-            if path.suffix.lower() in _PROGRAM_SUFFIXES:
-                return path.name[:120]
         return ""
 
     def _detect_login_forms(self, soup: BeautifulSoup) -> Finding | None:

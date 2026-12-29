@@ -23,8 +23,8 @@ SOC Box is an independent open-source project.
   - **One visit per scan** - the link is loaded once, in one browser window, and every check reads the recording: redirects, requests, files, copied text. Phishing pages that work only once or block scripts are seen the way a visitor sees them
   - **Walks on like a victim** - types a made-up account or clicks "View document", to reach what is behind the first page. It never types on a known brand's own site, and never presses buttons like Approve, Unsubscribe or Pay
   - **Screenshot of every screen**, with its address and what led to it
-  - **File Download Analysis** - keeps the files that the page delivers, computes SHA-1 and SHA-256, queries VirusTotal
-  - **Threat Feed Integration** - VirusTotal (severity-aware detection scaling), Google Safe Browsing, AbuseIPDB
+  - **File Download Analysis** - keeps the files that the page delivers, looks into archives, PDFs, Office files and shortcuts without running them, computes SHA-1 and SHA-256, queries VirusTotal and URLhaus
+  - **Threat Feed Integration** - VirusTotal (severity-aware detection scaling), Google Safe Browsing, AbuseIPDB, URLhaus
   - **Clickable Threat Labels** - VT threat labels link to OSINT search for malware family research
   - **OSINT Link Panel** - one-click links to VirusTotal (including redirect hops), URLScan.io, AbuseIPDB, and more
   - **Cloudflare Bypass** - navigates past Cloudflare phishing interstitials for analysis
@@ -65,6 +65,7 @@ Put the keys that you have into a file named `.env` in this folder. Git ignores 
 VIRUSTOTAL_API_KEY=your_key
 GOOGLE_SAFEBROWSING_API_KEY=your_key
 ABUSEIPDB_API_KEY=your_key
+URLHAUS_API_KEY=your_key
 SOCBOX_CAPTCHA_VIEWER=1
 ```
 
@@ -103,7 +104,7 @@ docker run --rm -p 127.0.0.1:8080:8000 --shm-size=2g \
 | **Download Analysis** | 15 | Checks files that start by themselves or after a click: flags suspicious file extensions, computes SHA-1 and SHA-256, queries VirusTotal for file reputation |
 | **SSL/TLS Certificate** | 10 | Free-CA certificate on a brand-impersonating domain, very recently issued certs, SAN/hostname mismatch, expired certificates (cert parsed from DER so it works even when validation would fail) |
 | **Link Discovery** | 10 | Judges what was behind the buttons that the visit pressed: credential forms, other domains, and brand spoofing |
-| **Threat Feed Integration** | 0 | Queries VirusTotal, Google Safe Browsing, and AbuseIPDB for findings display; feed impact is scored via blended threat-feed signal below |
+| **Threat Feed Integration** | 0 | Queries VirusTotal, Google Safe Browsing, AbuseIPDB, and URLhaus for findings display; feed impact is scored via blended threat-feed signal below |
 
 If the link leads to another domain, the checks of the address (URL, WHOIS/DNS, certificate, threat
 feeds) run for that domain too, and each finding names the domain that it is about.
@@ -120,9 +121,12 @@ verdict (`src/socbox/verdict.py`) is made in three steps, and always comes with 
    - a copy of a known brand's site under the brand's name with another ending (`roblox.com.pt`)
      or a lookalike name (`robiox`)
    - a password request in a normal text field with a misspelled label, or on a free site builder
-   - a ClickFix page: a fake check or error that makes the visitor paste and run a command
-   - a fake update that offers a program
-   - a file that VirusTotal knows, a Google Safe Browsing match, or a security provider's warning page
+   - a ClickFix page: a fake check or error that makes the visitor paste and run a command, or a
+     copy button that copies another command than the page shows
+   - a fake update or a fake download page of a known program
+   - a file that hides what it is, such as an archive with `Invoice.js`, or one that a script of the
+     page builds and that can run something
+   - a file that at least 3 VirusTotal engines or URLhaus know, a Google Safe Browsing match, or a security provider's warning page
 2. **Strong hints stop the all-clear.** For example, a password page with a foreign brand but no
    second sign is **Uncertain**. So is a page that presents itself as a known brand on a host
    where anybody can publish, or on a domain that is only days old.
@@ -141,7 +145,7 @@ Files get their own verdicts: **Malicious File Download** and **Suspicious File 
 
 The score is the weighted average of the analyzers (0-100). A threat feed can only raise it:
 new phishing pages are in no feed yet, so a feed without a match says nothing. With a match, the
-score is 45% analyzers and 55% feeds (VirusTotal 40%, Google Safe Browsing 35%, AbuseIPDB 25%),
+score is 45% analyzers and 55% feeds (VirusTotal 35%, Google Safe Browsing 30%, AbuseIPDB 20%, URLhaus 15%),
 and strong matches set a minimum, for example 60 (Malicious) for 7 or more VirusTotal detections.
 
 **Confidence** is 95% for proof, 75 to 95% for a high score, 30 to 80% for Uncertain, and at most
@@ -155,6 +159,7 @@ and strong matches set a minimum, for example 60 (Malicious) for 7 or more Virus
 - Link scanners in front of SOC Box can use up a link that works only once
 - Only the brands in `config/default.yaml` are known. Add the ones your users see
 - A page can show scanners something else than visitors
+- RAR and 7z archives and password-protected files can't be looked into. They stay a Suspicious File Download
 
 ## Security & Hardening
 
@@ -232,6 +237,7 @@ api_keys:
   virustotal: "your-api-key"
   google_safebrowsing: "your-api-key"
   abuseipdb: "your-api-key"
+  urlhaus: "your-auth-key"
 ```
 
 `config/local.yaml` is gitignored. Keep real keys only in local/dev secret stores or environment variables.
@@ -240,11 +246,11 @@ api_keys:
 
 | Section | Key | Description |
 |---------|-----|-------------|
-| `api_keys` | `virustotal`, `google_safebrowsing`, `abuseipdb` | API keys for threat feed integration |
+| `api_keys` | `virustotal`, `google_safebrowsing`, `abuseipdb`, `urlhaus` | API keys for threat feed integration |
 | `scoring.weights` | `url_lexical`, `whois_dns`, `ssl_tls`, `http_response`, `page_content`, `link_discovery`, `download`, `threat_feeds` | Analyzer weight distribution (must sum to 100) |
 | `scoring.thresholds` | `safe`, `malicious` | Score boundaries for 3-tier risk categories |
 | `scoring.blend` | `analyzer_weight`, `feed_weight` | Relative weight of analyzers vs. threat feeds (must sum to 1.0) |
-| `scoring.feed_weights` | `VirusTotal`, `Google Safe Browsing`, `AbuseIPDB` | Per-feed weight distribution for blended scoring |
+| `scoring.feed_weights` | `VirusTotal`, `Google Safe Browsing`, `AbuseIPDB`, `URLhaus` | Per-feed weight distribution for blended scoring |
 | `brands` | List of FQDNs | Brand names to check for impersonation/typosquatting |
 | `brand_domains` | Lists of domains per brand | Other domains that belong to the brand, so its real sign-in pages don't count as fake |
 | `brand_names` | Names per brand | How the brand writes its name, where that differs from the domain |

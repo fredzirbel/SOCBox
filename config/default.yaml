@@ -5,8 +5,8 @@ api_keys:
   virustotal: ""
   google_safebrowsing: ""
   abuseipdb: ""
-  # abuse.ch Auth-Key (free, from https://auth.abuse.ch) - used by `socbox-feeds`
-  # to pull recent URLhaus URLs via the official API instead of scraping.
+  # abuse.ch Auth-Key (free, from https://auth.abuse.ch) - asks URLhaus about each
+  # scanned address and file, and lets `socbox-feeds` pull recent URLhaus URLs.
   urlhaus: ""
   # IPinfo token (free tier, from https://ipinfo.io) - used by the IP enricher
   # for ASN/org/geo. Enrichment still runs (with less detail) without it.
@@ -115,9 +115,10 @@ scoring:
     analyzer_weight: 0.45
     feed_weight: 0.55
   feed_weights:
-    VirusTotal: 40
-    Google Safe Browsing: 35
-    AbuseIPDB: 25
+    VirusTotal: 35
+    Google Safe Browsing: 30
+    AbuseIPDB: 20
+    URLhaus: 15
 
 requests:
   timeout: 10
@@ -321,6 +322,116 @@ abused_hosting_domains:
   - blob.core.windows.net
   - storage.googleapis.com
 
+# Hosts that many strangers share, besides the lists above and the hosts of known brands.
+# URLhaus lists files on them all the time, which says nothing about their other files.
+shared_hosts:
+  - gitlab.com
+  - bitbucket.org
+  - sourceforge.net
+  - mediafire.com
+  - mega.nz
+  - pastebin.com
+  - archive.org
+  - catbox.moe
+  - gofile.io
+  - wetransfer.com
+  - box.com
+  - cloudfront.net
+  - amazonaws.com
+  - windows.net
+  - googleusercontent.com
+  - r2.dev
+  - backblazeb2.com
+  - digitaloceanspaces.com
+
+# Programs that fake download pages copy, and the domains of their makers. The names are
+# also looked for in file names. Domains of the brands above count without being listed.
+software:
+  Zoom: [zoom.us, zoom.com]
+  Google Chrome: [google.com]
+  Chrome: [google.com]
+  Firefox: [mozilla.org, firefox.com, mozilla.net]
+  Microsoft Edge: [microsoft.com]
+  Microsoft Teams: [microsoft.com]
+  Teams: [microsoft.com]
+  Microsoft Office: [microsoft.com]
+  Slack: [slack.com, slack-edge.com]
+  Webex: [webex.com, cisco.com]
+  AnyDesk: [anydesk.com]
+  TeamViewer: [teamviewer.com]
+  Adobe Acrobat: [adobe.com]
+  Adobe Reader: [adobe.com]
+  Notepad++: [notepad-plus-plus.org]
+  7-Zip: [7-zip.org]
+  WinRAR: [win-rar.com, rarlab.com]
+  VLC: [videolan.org]
+  OBS Studio: [obsproject.com]
+  KeePass: [keepass.info, keepassxc.org]
+  PuTTY: [putty.org, greenend.org.uk, tartarus.org]
+  WinSCP: [winscp.net]
+  FileZilla: [filezilla-project.org]
+  Discord: [discord.com, discordapp.com, discordapp.net]
+  Telegram: [telegram.org]
+  WhatsApp: [whatsapp.com, whatsapp.net]
+  Signal: [signal.org]
+  Spotify: [spotify.com]
+  Steam: [steampowered.com, steamstatic.com]
+  ChatGPT: [openai.com, chatgpt.com, oaistatic.com]
+  Claude: [claude.ai, claude.com, anthropic.com]
+  FortiClient: [fortinet.com, forticlient.com]
+  GlobalProtect: [paloaltonetworks.com]
+  Cisco AnyConnect: [cisco.com]
+  OpenVPN: [openvpn.net]
+  NordVPN: [nordvpn.com, nordcdn.com]
+  Ledger Live: [ledger.com]
+
+# Where programs of many makers are published. A file from there is not from a foreign
+# host, but it isn't cleared either.
+software_hosts: [github.com, githubusercontent.com, sourceforge.net, fosshub.com, gitlab.com]
+
+# Sites whose install commands ("curl ... | sh") appear in guides everywhere
+install_hosts:
+  - docker.com
+  - github.com
+  - githubusercontent.com
+  - brew.sh
+  - rustup.rs
+  - rust-lang.org
+  - chocolatey.org
+  - scoop.sh
+  - nodesource.com
+  - npmjs.com
+  - pnpm.io
+  - yarnpkg.com
+  - bun.sh
+  - deno.land
+  - astral.sh
+  - pypa.io
+  - python-poetry.org
+  - k3s.io
+  - helm.sh
+  - tailscale.com
+  - ohmyz.sh
+  - sdkman.io
+  - ollama.com
+  - claude.ai
+
+# Remote support tools. Real ones, but attackers install them to control a computer.
+# Each has the words that its files contain, and the domains of its maker.
+remote_tools:
+  ScreenConnect: {words: [screenconnect, connectwisecontrol], domains: [connectwise.com]}
+  AnyDesk: {words: [anydesk], domains: [anydesk.com]}
+  Atera: {words: [ateraagent], domains: [atera.com]}
+  NetSupport: {words: [netsupport], domains: [netsupportsoftware.com, netsupportmanager.com]}
+  TeamViewer: {words: [teamviewer], domains: [teamviewer.com]}
+  SimpleHelp: {words: [simplehelp, simplegateway], domains: [simple-help.com]}
+  RustDesk: {words: [rustdesk], domains: [rustdesk.com]}
+  Splashtop: {words: [splashtop], domains: [splashtop.com]}
+  LogMeIn: {words: [logmein, gotoassist, gotoresolve], domains: [logmein.com, goto.com]}
+  UltraViewer: {words: [ultraviewer], domains: [ultraviewer.net]}
+  MeshAgent: {words: [meshagent], domains: [meshcentral.com]}
+  Remote Utilities: {words: [rutserv, remoteutilities], domains: [remoteutilities.com]}
+
 suspicious_extensions:
   - .exe
   - .msi
@@ -336,6 +447,23 @@ suspicious_extensions:
   - .iso
   - .img
   - .wsf
+  - .jse
+  - .vbe
+  - .url
+  - .cpl
+  - .chm
+  - .jar
+  - .apk
+  - .dmg
+  - .pkg
+  - .msix
+  - .vhd
+  - .vhdx
+  - .one
+  - .docm
+  - .xlsm
+  - .xll
+  - .search-ms
   - .zip
   - .rar
   - .7z

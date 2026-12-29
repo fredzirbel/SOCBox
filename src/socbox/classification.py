@@ -26,7 +26,10 @@ if TYPE_CHECKING:
 
 # ClickFix: fake "verify you're human" that instructs the victim to open the
 # Run dialog and paste a command.
-_RUN_DIALOG = ("win+r", "win + r", "windows + r", "windows key + r", "press windows", "⊞")
+_RUN_DIALOG = (
+    "win+r", "win + r", "windows + r", "windows key + r", "press windows", "⊞",
+    "windows + x", "win + x", "win+x", "terminal",
+)
 _PASTE = ("ctrl+v", "ctrl + v", "copy and paste", "paste it", "paste the", "right-click and paste")
 _SHELL = ("powershell", "cmd.exe", "mshta", "run this command", "run dialog")
 _VERIFY = (
@@ -51,15 +54,23 @@ _BASE64_BLOB = r"[A-Za-z0-9+/]{160,}={0,2}"
 
 # Fake browser/software update lures.
 _FAKE_UPDATE = (
-    "update your browser", "browser is out of date", "your chrome is out of date",
+    "update your browser", "out of date", "outdated", "outdated version",
     "chrome update", "update required", "manual update required", "update chrome",
+    "critical update", "needs to be updated", "update is required", "latest version of your",
 )
 
-# Tech-support scam markers (paired with a phone number).
+# Tech-support scam markers (paired with a phone number). They say that the visitor's own
+# computer has a problem now. A repair shop only asks if it has one.
+_MACHINE = r"your\s(?:\w+\s){0,2}(?:computer|pc|mac|device|system|windows|iphone|browser)"
 _TECH_SUPPORT = (
-    "virus detected", "your computer has been", "do not turn off your computer",
-    "call microsoft", "windows defender alert", "your pc is blocked",
-    "contact support immediately", "toll-free", "call this number", "security alert",
+    r"(?:virus|trojan|spyware|malware|threats?|infection)\W{1,3}(?:\w+\s){0,3}(?:detected|found)",
+    rf"(?<!if )(?<!when )(?<!think ){_MACHINE}\s(?:is|has been|was)\s(?:\w+\s)?"
+    r"(?:blocked|locked|infected|disabled|hacked|compromised|suspended|at risk)",
+    r"do not (?:turn off|shut ?down|restart|close|ignore)",
+    r"(?:windows defender|(?:apple|microsoft) security)(?: security)? (?:alert|warning)",
+    r"(?:call|contact) (?:microsoft|windows|apple)(?: \w+){0,3}",
+    r"error code:?\s?(?:0x|#)\w+",
+    r"call (?:us |support )?immediately|contact support immediately|call this number",
 )
 _PHONE = re.compile(r"(\+?\d[\d\-\s().]{8,}\d)")
 
@@ -79,6 +90,10 @@ _DRAINER = (
 _CAPTCHA_HOSTS = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha")
 
 
+# Instructions fill a lure page. In an article about lures they are one part of many.
+LURE_TEXT_LENGTH = 1200
+
+
 def _hits(haystack: str, needles: tuple[str, ...]) -> list[str]:
     """Return the needles present in *haystack* (already lowercased)."""
     return [n for n in needles if n in haystack]
@@ -92,6 +107,7 @@ def classify(
     findings: list[Finding] | None = None,
     file_download: FileDownloadInfo | None = None,
     redirect_chain: list[str] | None = None,
+    attacks: set[str] | None = None,
 ) -> list[ThreatClassification]:
     """Return the attack-technique classifications detected for a scan.
 
@@ -102,6 +118,7 @@ def classify(
         findings: Analyzer findings (used for credential-phishing inference).
         file_download: File-download metadata, if any.
         redirect_chain: Redirect hops, if any.
+        attacks: Types of attack that the detectors found, see socbox.detectors.
 
     Returns:
         A list of ThreatClassification, possibly empty.
@@ -119,7 +136,10 @@ def classify(
     paste = _hits(haystack, _PASTE)
     shell = _hits(haystack, _SHELL)
     verify = _hits(haystack, _VERIFY)
-    if (run and (paste or shell)) or (verify and shell):
+    # An install guide has no human check, and a long text is an article about the trick.
+    if "clickfix" in (attacks or ()) or (
+        len(text) < LURE_TEXT_LENGTH and verify and (run or shell)
+    ):
         out.append(ThreatClassification(
             id="clickfix",
             label="ClickFix",
@@ -181,7 +201,7 @@ def classify(
         ))
 
     # --- Tech-support scam ------------------------------------------------
-    ts_ev = _hits(text, _TECH_SUPPORT)
+    ts_ev = [m[0] for m in (re.search(p, text) for p in _TECH_SUPPORT) if m]
     if ts_ev and _PHONE.search(page_text or ""):
         out.append(ThreatClassification(
             id="tech_support_scam",

@@ -271,9 +271,11 @@ def scan_url(
     ]
 
     landing = pages[visit.landing] if pages else PageFacts(problem=visit.problem)
+    if file is not None and file.harmless and not pages:
+        landing.problem = ""  # SOC Box saw all that there is: the file
     evidence = [
         *phishing.detect(visit, pages, config),
-        *malware.detect(visit, pages, config),
+        *malware.detect(visit, pages, config, file),
     ]
     verdict = decide(
         results, feeds, [*outside_evidence(pages, file), *evidence], file, landing.problem, config,
@@ -290,6 +292,7 @@ def scan_url(
     classifications = list({
         technique.id: technique for page in pages for technique in classify(
             page_text=page.text, scripts=page.scripts, findings=page.findings, file_download=file,
+            attacks={e.type for e in evidence},
         )
     }.values())
 

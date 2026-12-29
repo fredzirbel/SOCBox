@@ -76,6 +76,18 @@ class FileDownloadInfo:
     popular_threat_label: str = ""
     threat_category: str = ""
     trigger: str = ""  # what SOC Box did to get it, "" if it came by itself
+    # What a look into the file showed, see socbox.files.Look
+    kind: str = ""
+    contents: list[str] = field(default_factory=list)
+    links: list[str] = field(default_factory=list)
+    danger: str = ""
+    trap: str = ""
+    locked: bool = False
+    harmless: bool = False
+    built_by_page: bool = False  # a script of the page made it (HTML smuggling)
+    lure_link: str = ""  # the link of a document that looks like the next step of an attack
+    remote_tool: str = ""  # a remote support tool that doesn't come from its maker
+    urlhaus_name: str = ""  # malware family, if URLhaus knows the file
 
 
 @dataclass
@@ -110,7 +122,6 @@ class PageFacts:
     disguised_password: str = ""  # label of a normal text field that asks for a password
     free_host: bool = False  # anybody can publish on this host within minutes
     form_target: str = ""  # other domain that a password form sends to
-    program_link: str = ""  # name of a program that the page offers for download
     blocked_as: str = ""  # a security provider's warning shown in place of the page
     findings: list[Finding] = field(default_factory=list)  # for the report and the score
     # What the checks of the page's address found, "" if nothing

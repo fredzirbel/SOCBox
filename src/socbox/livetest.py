@@ -29,6 +29,7 @@ import requests
 from socbox.config import get_api_key, load_config
 from socbox.feeds.abuseipdb import AbuseIPDBFeed
 from socbox.feeds.google_safebrowsing import GoogleSafeBrowsingFeed
+from socbox.feeds.urlhaus import UrlhausFeed
 from socbox.feeds.virustotal import VirusTotalFeed
 from socbox.feeds_import import fetch_openphish
 
@@ -182,6 +183,7 @@ def check_keys(config: dict[str, Any]) -> bool:
         "virustotal": VirusTotalFeed,
         "google_safebrowsing": GoogleSafeBrowsingFeed,
         "abuseipdb": AbuseIPDBFeed,
+        "urlhaus": UrlhausFeed,
     }
     all_ok = True
     for name, feed_class in feeds.items():

@@ -13,6 +13,7 @@ from socbox.config import get_api_key
 from socbox.dns_util import resolve_host
 from socbox.feeds.abuseipdb import AbuseIPDBFeed
 from socbox.feeds.google_safebrowsing import GoogleSafeBrowsingFeed
+from socbox.feeds.urlhaus import UrlhausFeed
 from socbox.feeds.virustotal import VirusTotalFeed
 from socbox.models import AnalyzerResult, AnalyzerStatus, FeedResult, Finding
 
@@ -20,6 +21,7 @@ _FEED_DISPLAY_ORDER: dict[str, int] = {
     "VirusTotal": 1,
     "AbuseIPDB": 2,
     "Google Safe Browsing": 3,
+    "URLhaus": 4,
 }
 
 
@@ -216,5 +218,9 @@ class ThreatFeedAnalyzer(BaseAnalyzer):
         abuseipdb_key = get_api_key(config, "abuseipdb")
         if abuseipdb_key:
             feeds.append(AbuseIPDBFeed(api_key=abuseipdb_key, timeout=timeout))
+
+        urlhaus_key = get_api_key(config, "urlhaus")
+        if urlhaus_key:
+            feeds.append(UrlhausFeed(api_key=urlhaus_key, timeout=timeout, config=config))
 
         return feeds
