@@ -31,7 +31,7 @@ class _FakePage:
 def test_simulate_human_behavior_moves_and_scrolls() -> None:
     page = _FakePage()
 
-    browser._simulate_human_behavior(page)
+    browser.simulate_human_behavior(page)
 
     assert len(page.mouse.moves) == 3, "should make several mouse moves"
     assert len(page.mouse.wheels) == 2, "should scroll down then partway back up"
@@ -56,4 +56,4 @@ def test_simulate_human_behavior_never_raises() -> None:
             pass
 
     # Should swallow the error and return cleanly.
-    browser._simulate_human_behavior(_ExplodingPage())
+    browser.simulate_human_behavior(_ExplodingPage())

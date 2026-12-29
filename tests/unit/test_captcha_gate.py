@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import os
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import pytest
-from playwright.sync_api import sync_playwright
 
 import socbox.browser as browser
-from socbox import egress
+import socbox.visit as visit
 from socbox.config import load_config
+from tests.unit.conftest import launch
 
 GATE = """<title>One moment</title><p>Confirm that you are human.</p>
 <iframe src="/recaptcha/api2/anchor" width="300" height="78"></iframe>
@@ -28,14 +26,15 @@ SHADOW = GATE.replace(
 )
 # Cloudflare shows a page without a CAPTCHA while it decides.
 WAITING = """<title>Just a moment...</title><p>Verifying you are human.</p>
-<script>setTimeout(() => { if (%s) location.replace("/once?in=1"); }, 4000);</script>"""
+<script>setTimeout(() => { if (%s) location.replace("/once?in=1"); }, 1500);</script>"""
 BEHIND = "<title>PayPal</title><h1>PayPal</h1><form><input type='password'></form>"
+FILES = "<title>Files</title><p>A file for you</p><a href='/second'>View document</a>"
 FORM = "<title>Contact</title><form><input type='text'></form>" + GATE
 
 
 class _Site(BaseHTTPRequestHandler):
     """/cookie remembers a solved gate, /once and /shadow don't, /form only guards its button,
-    /slow and /refused have a waiting room after the CAPTCHA."""
+    /slow and /refused have a waiting room after the CAPTCHA, /twice has two gates."""
 
     def _send(self, html: str, cookie: bool = False) -> None:
         self.send_response(200)
@@ -61,28 +60,20 @@ class _Site(BaseHTTPRequestHandler):
         if self.path in ("/slow", "/refused"):
             self._send(WAITING % ("true" if self.path == "/slow" else "false"))
         else:
-            self._send(BEHIND, cookie=self.path == "/cookie")
+            self._send(
+                FILES if self.path == "/twice" else BEHIND, cookie=self.path == "/cookie",
+            )
 
     def log_message(self, *args) -> None:
         pass
 
 
 @pytest.fixture
-def scan(monkeypatch):
-    """Return a function that opens a path twice, as a scan with an analyst does."""
-    site = ThreadingHTTPServer(("127.0.0.1", 0), _Site)
-    threading.Thread(target=site.serve_forever, daemon=True).start()
-    config = load_config()
-    config["ssrf"]["allowlist"] = ["127.0.0.1"]
-    egress.configure(config)
-    proxy = {"server": egress.proxy_url(), "bypass": "<-loopback>"}
-    # Chrome, or another browser that SOCBOX_TEST_BROWSER names
-    path = os.environ.get("SOCBOX_TEST_BROWSER")
-    which = {"executable_path": path} if path else {"channel": "chrome"}
-    monkeypatch.setattr(
-        browser, "launch_browser", lambda pw, **_: pw.chromium.launch(proxy=proxy, **which),
-    )
-    wait = browser._wait_in_takeover
+def scan(monkeypatch, chrome, serve):
+    """Return a function that visits a path while a simulated analyst watches."""
+    site = serve(_Site)
+    monkeypatch.setattr(visit, "launch_browser", launch)
+    wait = visit.wait_in_takeover
     asked: list[str] = []
     analyst = {"solves": True}
 
@@ -93,68 +84,77 @@ def scan(monkeypatch):
         page.evaluate("""() => { setTimeout(() => {
             document.querySelector('textarea').value = 'x'.repeat(40);
             document.querySelector('button').click();
-        }, 1500); }""")
+        }, 400); }""")
         return wait(page, timeout_ms)
 
-    monkeypatch.setattr(browser, "_wait_in_takeover", solve)
-    monkeypatch.setattr(browser, "_AFTER_SOLVE_MS", 8000)
-    monkeypatch.setattr(browser, "_simulate_human_behavior", lambda page: None)
-    events: list[str] = []
+    monkeypatch.setattr(visit, "wait_in_takeover", solve)
+    monkeypatch.setattr(browser, "_AFTER_SOLVE_MS", 3000)
+    monkeypatch.setattr(browser, "_SETTLE_MS", 300)
+    monkeypatch.setattr(browser, "_CAPTCHA_POLL_MS", 200)
+    monkeypatch.setattr(visit, "simulate_human_behavior", lambda page: None)
+    config = load_config()
+    config["interactive"]["session_timeout_ms"] = 20_000
 
-    def run(path: str, solves: bool = True) -> tuple[list[str], list[str], list[str]]:
+    def run(path: str, *, solves: bool = True, watched: bool = True, walk: bool = False):
         analyst["solves"] = solves
-        titles = []
-        browser.reset_solved_state()
-        browser.set_human_present(True)
-        browser.set_solve_timeout_ms(20_000)
-        browser.set_action_notifier(lambda info: events.append(info["kind"]))
-        with sync_playwright() as pw:
-            try:
-                shown = browser.launch_browser(pw)
-            except Exception as exc:
-                pytest.skip(f"no browser here: {exc}")
-            for _ in range(2):
-                page = browser.create_context(shown).new_page()
-                assert browser.navigate_with_bypass(
-                    page, f"http://127.0.0.1:{site.server_port}{path}",
-                ) == 200
-                titles.append(page.title())
-            shown.close()
-        return titles, asked, events
+        config["interaction"]["enabled"] = walk
+        events: list[str] = []
 
-    yield run
-    browser.set_human_present(False)
-    browser.set_action_notifier(None)
-    browser.reset_solved_state()
-    egress.configure(load_config())
-    site.shutdown()
+        def note(name: str, data: dict) -> None:
+            if name == "action_required":
+                events.append(data["kind"])
+
+        seen = visit.open_link(
+            site + path, config, chrome, on_event=note, human_present=watched,
+        )
+        seen.clean_up()
+        assert not visit._viewer.locked()
+        return seen, asked, events
+
+    return run
 
 
 @pytest.mark.parametrize("path", ["/cookie", "/once", "/shadow", "/slow"])
-def test_one_solve_opens_the_page_for_the_whole_scan(scan, path) -> None:
-    titles, asked, events = scan(path)
-    assert titles == ["PayPal", "PayPal"]
+def test_the_visit_goes_on_behind_a_solved_gate(scan, path) -> None:
+    seen, asked, events = scan(path)
+    assert [s.title for s in seen.screens] == ["PayPal"]
+    assert seen.captcha == "solved"
+    assert len(asked) == 1
+    assert events == ["captcha", "captcha_done"]
+
+
+def test_a_second_gate_asks_nobody_again(scan) -> None:
+    seen, asked, events = scan("/twice", walk=True)
+    assert [s.title for s in seen.screens] == ["Files", "One moment"]
     assert len(asked) == 1
     assert events == ["captcha", "captcha_done"]
 
 
 def test_a_site_that_refuses_the_browser_is_not_a_solved_page(scan) -> None:
-    titles, asked, _ = scan("/refused")
-    assert titles == ["One moment", "One moment"]
+    seen, asked, _ = scan("/refused")
+    assert [s.title for s in seen.screens] == ["One moment"]
     assert len(asked) == 1
-    assert not browser.captcha_was_solved()
+    assert seen.captcha == "closed"
 
 
-def test_nobody_is_asked_again_after_a_wait_without_a_solution(scan) -> None:
-    titles, asked, events = scan("/once", solves=False)
-    assert titles == ["One moment", "One moment"]
+def test_a_wait_without_a_solution(scan) -> None:
+    seen, asked, events = scan("/once", solves=False)
+    assert [s.title for s in seen.screens] == ["One moment"]
     assert len(asked) == 1
     assert events == ["captcha", "captcha_done"]
+    assert seen.captcha == "closed"
+
+
+def test_a_scan_that_nobody_watches_asks_nobody(scan) -> None:
+    seen, asked, events = scan("/once", watched=False)
+    assert [s.title for s in seen.screens] == ["One moment"]
+    assert not asked
+    assert events == ["captcha"]
 
 
 def test_a_captcha_inside_a_form_needs_nobody(scan) -> None:
-    titles, asked, events = scan("/form")
-    assert titles == ["Contact", "Contact"]
+    seen, asked, events = scan("/form")
+    assert [s.title for s in seen.screens] == ["Contact"]
     assert not asked and not events
 
 

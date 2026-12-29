@@ -3,7 +3,7 @@
 Produces ready-to-paste KQL hunting queries (Microsoft Defender XDR advanced
 hunting + Azure Sentinel) tailored to what a scan found:
 
-- Any URL → URL-click and email-delivery queries on the domain.
+- Any URL → URL-click and email-delivery queries on the pasted and the landing domain.
 - Phishing / malicious URL → an anomalous sign-in query (UPN-driven).
 - Malicious / suspicious file download → endpoint queries pivoting on the
   file's SHA-256 / filename and the hosting domain/IP, plus the delivery queries.
@@ -46,27 +46,28 @@ def _kql_str(value: str) -> str:
     )
 
 
-def _url_delivery_queries(domain: str) -> list[dict[str, str]]:
+def _url_delivery_queries(domains: list[str]) -> list[dict[str, str]]:
     """URL-click + email-delivery queries - relevant to any scanned URL."""
-    domain = _kql_str(domain)
+    names = " or ".join(f"'{d}'" for d in domains)
+    matches = " or ".join(f'Url contains "{_kql_str(d)}"' for d in domains)
     return [
         _kql(
             "URL Clicks",
-            f"Users who clicked URLs containing '{domain}' in the last 7 days "
+            f"Users who clicked URLs containing {names} in the last 7 days "
             "(Defender for Office Safe Links).",
             "UrlClickEvents\n"
             "| where Timestamp > ago(7d)\n"
-            f'| where Url contains "{domain}"\n'
+            f"| where {matches}\n"
             "| summarize ClickCount = count() by AccountUpn, Url, ActionType\n"
             "| sort by ClickCount desc",
         ),
         _kql(
             "Email Delivery",
-            f"Emails that delivered URLs containing '{domain}' in the last 7 "
+            f"Emails that delivered URLs containing {names} in the last 7 "
             "days, with sender + recipient scope.",
             "EmailUrlInfo\n"
             "| where Timestamp > ago(7d)\n"
-            f'| where Url contains "{domain}"\n'
+            f"| where {matches}\n"
             "| join kind=inner (EmailEvents | where Timestamp > ago(7d)) "
             "on NetworkMessageId\n"
             "| summarize EmailCount = count() by "
@@ -94,7 +95,7 @@ def _signin_query() -> dict[str, str]:
 
 def _download_queries(
     file_download: dict[str, Any] | None,
-    domain: str,
+    domains: list[str],
     resolved_ip: str,
 ) -> list[dict[str, str]]:
     """Endpoint (Defender XDR Device*) queries for a downloaded file.
@@ -140,9 +141,7 @@ def _download_queries(
         ))
 
     # Network query keys off the hosting domain / resolved IP.
-    net_preds: list[str] = []
-    if domain:
-        net_preds.append(f'RemoteUrl has "{_kql_str(domain)}"')
+    net_preds = [f'RemoteUrl has "{_kql_str(d)}"' for d in domains]
     if resolved_ip:
         net_preds.append(f'RemoteIP == "{_kql_str(resolved_ip)}"')
     if net_preds:
@@ -165,6 +164,7 @@ def generate_kql_queries(
     domain: str,
     url: str,
     *,
+    landing_domain: str = "",
     category: str = "",
     file_download: dict[str, Any] | None = None,
     resolved_ip: str = "",
@@ -174,6 +174,8 @@ def generate_kql_queries(
     Args:
         domain: The domain from the scanned URL (e.g. ``"evil.com"``).
         url: The full scanned URL (kept for future per-URL queries).
+        landing_domain: The domain of the page that the link led to. The queries
+            cover both, because clicks and connections can show either.
         category: The scan verdict (``RiskCategory.value``) - selects the
             query set (download verdicts get endpoint queries instead of a
             sign-in query).
@@ -188,10 +190,11 @@ def generate_kql_queries(
 
     # URL-click + email-delivery queries apply to every scanned URL (and to
     # downloads too - the file arrived via a link/email).
-    queries = _url_delivery_queries(domain)
+    domains = [d for d in dict.fromkeys((domain, landing_domain)) if d]
+    queries = _url_delivery_queries(domains)
 
     if is_download:
-        queries.extend(_download_queries(file_download, domain, resolved_ip))
+        queries.extend(_download_queries(file_download, domains, resolved_ip))
     else:
         queries.append(_signin_query())
 

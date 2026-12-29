@@ -23,8 +23,10 @@ for _page in PAGES.values():
     BY_HOST[_page["host"]].append(_page)
 HOSTS = sorted(set(BY_HOST) | set(EXTRA))
 
-# host -> what was requested there, such as "GET / browser"
+# host -> what was requested there, such as "GET / browser". A step from another page
+# (a click, a sent form, a redirect) ends with "led": nobody opened that address itself.
 hits: dict[str, list[str]] = collections.defaultdict(list)
+_redirected: collections.Counter[str] = collections.Counter()
 _caught_script: set[str] = set()
 
 _PIXEL = base64.b64decode(
@@ -65,7 +67,12 @@ class _Site(http.server.BaseHTTPRequestHandler):
         browser = any(h in self.headers for h in ("Sec-Fetch-Mode", "Upgrade-Insecure-Requests"))
         if path.endswith((".png", ".ico")):
             return self._send(_PIXEL, "image/png")
-        hits[host].append(f"{self.command} {path} {'browser' if browser else 'script'}")
+        led = "Referer" in self.headers
+        if not led and _redirected[f"https://{host}{path}"] > 0:
+            _redirected[f"https://{host}{path}"] -= 1
+            led = True
+        hits[host].append(f"{self.command} {self.path} {'browser' if browser else 'script'}"
+                          + (" led" if led else ""))
 
         for page in BY_HOST.get(host, []):
             if path in page.get("sub", {}):
@@ -75,20 +82,21 @@ class _Site(http.server.BaseHTTPRequestHandler):
                 return self._send(*page["files"][path], headers=name)
             if path == page["path"].split("?")[0].split("#")[0]:
                 return self._answer(page, host, path, browser)
-        if host in EXTRA:
-            return self._send(EXTRA[host])
         if path.endswith((".exe", ".msi", ".hta", ".ps1")):
             return self._send(b"MZ practice", "application/octet-stream")
+        if host in EXTRA:
+            return self._send(EXTRA[host])
         return self._send("<h1>Not found</h1>", code=404)
 
     def _answer(self, page, host, path, browser):
         if page.get("redirect"):
+            _redirected[page["redirect"]] += 1
             return self._send(code=302, headers={"Location": page["redirect"]})
         if page.get("raw"):
             return self._send(*page["raw"])
         body = page["page"]
         if body == "ONCE":
-            if sum(f" {path} " in hit for hit in hits[host]) > 1:
+            if sum(f" {self.path} " in hit for hit in hits[host]) > 1:
                 return self._send(code=302, headers=_ELSEWHERE)
             body = LOGIN_PAGE
         elif body == "CLOAK":

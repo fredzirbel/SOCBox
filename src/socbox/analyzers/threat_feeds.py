@@ -38,13 +38,12 @@ class ThreatFeedAnalyzer(BaseAnalyzer):
         """Initialize the analyzer with an empty feed results list."""
         self.last_feed_results: list[FeedResult] = []
 
-    def analyze(self, url: str, config: dict[str, Any], *, browser: Any = None) -> AnalyzerResult:
+    def analyze(self, url: str, config: dict[str, Any]) -> AnalyzerResult:
         """Run all configured threat feeds against the URL.
 
         Args:
             url: The URL to check.
             config: The loaded configuration dictionary.
-            browser: Unused - accepted for interface compliance.
 
         Returns:
             AnalyzerResult summarizing threat feed findings.

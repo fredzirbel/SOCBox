@@ -9,15 +9,12 @@ from socbox.analyzers.threat_feeds import ThreatFeedAnalyzer
 from socbox.analyzers.url_lexical import URLLexicalAnalyzer
 from socbox.analyzers.whois_dns import WhoisDNSAnalyzer
 
-ALL_ANALYZERS = [
-    URLLexicalAnalyzer,
-    WhoisDNSAnalyzer,
-    SSLTLSAnalyzer,
-    HTTPResponseAnalyzer,
-    PageContentAnalyzer,
-    DownloadAnalyzer,
-    ThreatFeedAnalyzer,
-    LinkDiscoveryAnalyzer,
+# These check an address and can start at once.
+ADDRESS_ANALYZERS = [URLLexicalAnalyzer, WhoisDNSAnalyzer, SSLTLSAnalyzer, ThreatFeedAnalyzer]
+
+# These read the recording of the visit.
+VISIT_ANALYZERS = [
+    HTTPResponseAnalyzer, PageContentAnalyzer, LinkDiscoveryAnalyzer, DownloadAnalyzer,
 ]
 
-__all__ = ["ALL_ANALYZERS"]
+__all__ = ["ADDRESS_ANALYZERS", "VISIT_ANALYZERS"]

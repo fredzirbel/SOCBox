@@ -616,13 +616,6 @@ details summary:hover {
 
 /* ---- Screenshot ---- */
 
-.screenshot-wrapper {
-    margin-top: 0.5rem;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow: hidden;
-}
-
 .screenshot-img {
     width: 100%;
     display: block;
@@ -876,28 +869,6 @@ a.vt-threat-label:hover {
     background: #451a03;
     color: #fbbf24;
     margin-left: 0.35rem;
-}
-
-/* ---- Cloudflare Block Banner ---- */
-
-.cf-block-banner {
-    background: linear-gradient(135deg, #451a03 0%, #7c2d12 100%);
-    border: 1px solid #ea580c;
-    border-radius: 6px;
-    padding: 0.75rem 1rem;
-    margin-bottom: 1rem;
-    font-size: 0.88rem;
-    line-height: 1.5;
-}
-
-.cf-block-banner strong {
-    color: #fb923c;
-    font-size: 0.92rem;
-}
-
-.cf-block-banner p {
-    margin: 0.35rem 0 0;
-    color: #d4d4d8;
 }
 
 /* ---- Manual Hash Lookup ---- */

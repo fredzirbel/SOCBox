@@ -7,7 +7,7 @@ class _LexicalAnalyzer(BaseAnalyzer):
     name = "URL Lexical Analysis"
     weight = 20.0
 
-    def analyze(self, url, config, *, browser=None):  # type: ignore[override]
+    def analyze(self, *args):  # type: ignore[override]
         return AnalyzerResult(
             analyzer_name=self.name,
             status=AnalyzerStatus.COMPLETED,
@@ -21,7 +21,7 @@ class _HTTPAnalyzer(BaseAnalyzer):
     name = "HTTP Response Analysis"
     weight = 15.0
 
-    def analyze(self, url, config, *, browser=None):  # type: ignore[override]
+    def analyze(self, *args):  # type: ignore[override]
         raise AssertionError("HTTP analyzer should be skipped in passive mode")
 
 
@@ -50,12 +50,10 @@ def _config() -> dict:
 
 
 def test_passive_mode_skips_network_and_browser_analyzers(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "socbox.scanner.ALL_ANALYZERS",
-        [_LexicalAnalyzer, _HTTPAnalyzer],
-    )
+    monkeypatch.setattr("socbox.scanner.ADDRESS_ANALYZERS", [_LexicalAnalyzer])
+    monkeypatch.setattr("socbox.scanner.VISIT_ANALYZERS", [_HTTPAnalyzer])
 
-    def _fail_get_browser(_url: str):
+    def _fail_get_browser(**kwargs):
         raise AssertionError("Browser should not be initialized in passive mode")
 
     monkeypatch.setattr("socbox.scanner._get_browser", _fail_get_browser)

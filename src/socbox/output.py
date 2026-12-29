@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -97,13 +98,13 @@ def _render_breakdown_table(report: ScanReport, verbose: bool) -> None:
 
         if verbose:
             if result.status == AnalyzerStatus.ERROR:
-                findings_str = f"[red]Error: {result.error_message}[/red]"
+                findings_str = f"[red]Error: {escape(result.error_message)}[/red]"
             elif result.status == AnalyzerStatus.SKIPPED:
                 findings_str = f"[yellow]{result.error_message}[/yellow]"
             elif result.findings:
                 findings_str = "\n".join(
                     f"[{_severity_color(f.severity)}]"
-                    f"* {f.description}"
+                    f"* {escape(f.description)}"
                     f"[/{_severity_color(f.severity)}]"
                     for f in result.findings
                 )
@@ -118,7 +119,7 @@ def _render_breakdown_table(report: ScanReport, verbose: bool) -> None:
 
 def _render_redirect_chain(chain: list[str]) -> None:
     """Render the redirect chain if present."""
-    chain_display = " -> ".join(chain)
+    chain_display = escape(" -> ".join(chain))
     console.print(
         Panel(
             f"[bold]Redirect Chain ({len(chain)} hops):[/bold]\n{chain_display}",
@@ -148,7 +149,7 @@ def _render_recommendation(report: ScanReport) -> None:
     color = CATEGORY_COLORS.get(report.risk_category, "white")
     console.print(
         Panel(
-            report.recommendation,
+            escape(report.recommendation),
             title="[bold]Why[/bold]",
             border_style=color,
         )

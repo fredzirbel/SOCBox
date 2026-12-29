@@ -73,9 +73,9 @@ class FileDownloadInfo:
     vt_link: str = ""
     hosting_domain: str = ""
     is_abused_host: bool = False
-    cloudflare_blocked: bool = False
     popular_threat_label: str = ""
     threat_category: str = ""
+    trigger: str = ""  # what SOC Box did to get it, "" if it came by itself
 
 
 @dataclass
@@ -96,10 +96,10 @@ class ThreatClassification:
 
 @dataclass
 class PageFacts:
-    """What the page analysis saw, as plain facts for the verdict."""
+    """What the page analysis saw on one screen, as plain facts for the verdict."""
 
-    problem: str = "The page could not be opened."  # why the page can't be judged, "" if it can
-    host: str = ""  # host of the page that was finally shown
+    problem: str = ""  # why the page can't be judged, "" if it can
+    host: str = ""
     text: str = ""
     scripts: list[str] = field(default_factory=list)
     brand: str = ""  # known brand that the page names on a domain that isn't the brand's
@@ -112,11 +112,16 @@ class PageFacts:
     form_target: str = ""  # other domain that a password form sends to
     program_link: str = ""  # name of a program that the page offers for download
     blocked_as: str = ""  # a security provider's warning shown in place of the page
+    findings: list[Finding] = field(default_factory=list)  # for the report and the score
+    # What the checks of the page's address found, "" if nothing
+    address_sign: str = ""
+    new_domain: str = ""
+    new_certificate: str = ""
 
 
 @dataclass
 class DiscoveredLink:
-    """A link/button found and followed during active link discovery."""
+    """A button or link that led the visit to another site."""
 
     element_text: str
     source_url: str
@@ -144,11 +149,12 @@ class ScanReport:
     resolved_ip: str = ""
     discovered_links: list[DiscoveredLink] = field(default_factory=list)
     file_download: FileDownloadInfo | None = None
-    # Keys: initial, initial_url, cta, cta_url, cta_text
-    multi_screenshots: dict = field(default_factory=dict)
+    screens: list[dict] = field(default_factory=list)  # filename, url and action of each picture
     threat_classifications: list[ThreatClassification] = field(default_factory=list)
     score_breakdown: dict = field(default_factory=dict)
     final_url: str = ""
     page_text: str = ""
+    attack_type: str = ""  # type of the strongest evidence, see socbox.detectors
+    reasons: list[str] = field(default_factory=list)  # all evidence, strongest first
     # What the verdict would be if no threat feed or provider knew the page
     verdict_without_feeds: str = ""

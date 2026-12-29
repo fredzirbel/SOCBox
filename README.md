@@ -18,11 +18,12 @@ SOC Box is an independent open-source project.
 
 ## Features
 
-- **URL Scanner** (`/`) - the flagship tool: detonates a suspect link across **8 security analyzers** running concurrently on the URL, network, and content layers, streams results in real time over SSE, and gives a **verdict with a reason** (Malicious / Uncertain / Nothing Found / Could Not Check)
+- **URL Scanner** (`/`) - the flagship tool: detonates a suspect link across **8 security analyzers** on the URL, network, and content layers, streams results in real time over SSE, and gives a **verdict with a reason** (Malicious / Uncertain / Nothing Found / Could Not Check)
   - **In-Browser CAPTCHA Solving** - pauses on an un-automatable CAPTCHA and surfaces the live detonation browser to the analyst (CLI on-screen, or transparent self-hosted noVNC takeover in the web UI); asks once per scan, and only when the CAPTCHA hides the page
-  - **Playwright-based Screenshot Capture** with URL banner overlay and redirect detection
-  - **Active Link Discovery** - clicks sign-in/login buttons to find hidden credential harvesters
-  - **File Download Analysis** - detects automatic downloads, computes SHA-1 and SHA-256, queries VirusTotal
+  - **One visit per scan** - the link is loaded once, in one browser window, and every check reads the recording: redirects, requests, files, copied text. Phishing pages that work only once or block scripts are seen the way a visitor sees them
+  - **Walks on like a victim** - types a made-up account or clicks "View document", to reach what is behind the first page. It never types on a known brand's own site, and never presses buttons like Approve, Unsubscribe or Pay
+  - **Screenshot of every screen**, with its address and what led to it
+  - **File Download Analysis** - keeps the files that the page delivers, computes SHA-1 and SHA-256, queries VirusTotal
   - **Threat Feed Integration** - VirusTotal (severity-aware detection scaling), Google Safe Browsing, AbuseIPDB
   - **Clickable Threat Labels** - VT threat labels link to OSINT search for malware family research
   - **OSINT Link Panel** - one-click links to VirusTotal (including redirect hops), URLScan.io, AbuseIPDB, and more
@@ -97,12 +98,15 @@ docker run --rm -p 127.0.0.1:8080:8000 --shm-size=2g \
 |----------|--------|----------------|
 | **URL Lexical Analysis** | 20 | Domain age indicators, typosquatting (Levenshtein distance), suspicious TLDs, URL shorteners, excessive subdomains, IP-based URLs, homoglyph characters |
 | **WHOIS/DNS Inspection** | 15 | Domain registration age, registrar privacy/proxy use, whether the domain resolves (NXDOMAIN), missing MX (email) records |
-| **HTTP Response Analysis** | 15 | Redirect chains, missing security headers (CSP, X-Frame-Options), suspicious status codes, cross-domain redirects |
-| **Page Content Analysis** | 15 | The page as a browser shows it, after its scripts ran: login form detection, brand impersonation keywords, hidden form fields, credential harvesting patterns |
-| **Download Analysis** | 15 | Detects auto-downloads, flags suspicious file extensions, computes SHA-1 and SHA-256, queries VirusTotal for file reputation |
+| **HTTP Response Analysis** | 15 | All steps from the link to the landing page, also those made by scripts: redirect chains, missing security headers (CSP, X-Frame-Options), suspicious status codes, cross-domain redirects |
+| **Page Content Analysis** | 15 | Every screen of the visit as a browser shows it, frames included: login form detection, brand impersonation keywords, hidden form fields, credential harvesting patterns |
+| **Download Analysis** | 15 | Checks files that start by themselves or after a click: flags suspicious file extensions, computes SHA-1 and SHA-256, queries VirusTotal for file reputation |
 | **SSL/TLS Certificate** | 10 | Free-CA certificate on a brand-impersonating domain, very recently issued certs, SAN/hostname mismatch, expired certificates (cert parsed from DER so it works even when validation would fail) |
-| **Link Discovery** | 10 | Clicks auth-related buttons on the page, inspects destination for credential forms, cross-domain redirects, and brand spoofing |
+| **Link Discovery** | 10 | Judges what was behind the buttons that the visit pressed: credential forms, other domains, and brand spoofing |
 | **Threat Feed Integration** | 0 | Queries VirusTotal, Google Safe Browsing, and AbuseIPDB for findings display; feed impact is scored via blended threat-feed signal below |
+
+If the link leads to another domain, the checks of the address (URL, WHOIS/DNS, certificate, threat
+feeds) run for that domain too, and each finding names the domain that it is about.
 
 ## Verdicts
 
@@ -145,7 +149,10 @@ and strong matches set a minimum, for example 60 (Malicious) for 7 or more Virus
 
 ### Known limits
 
-- A sign-in page inside a frame, or drawn as a picture, isn't recognized
+- A sign-in page drawn as a picture isn't recognized
+- The visit goes on for at most four steps. What comes after that is not seen
+- When you solve a CAPTCHA in the web viewer, the page opens a second time, in the viewer's own browser
+- Link scanners in front of SOC Box can use up a link that works only once
 - Only the brands in `config/default.yaml` are known. Add the ones your users see
 - A page can show scanners something else than visitors
 
@@ -175,25 +182,34 @@ SOC Box fetches attacker-controlled URLs server-side and renders their content b
                  │    (ThreadPoolExecutor + Playwright)     │
                  └─────────────────────┬────────────────────┘
                                        │
-                   ┌───────────────────┼───────────────────┐
-                   │                   │                   │
-          ┌────────▼────────┐ ┌────────▼────────┐ ┌────────▼────────┐
-          │  Thread Pool    │ │  Playwright     │ │  Deferred       │
-          │  (concurrent)   │ │  (sequential)   │ │  (post-browser) │
-          ├─────────────────┤ ├─────────────────┤ ├─────────────────┤
-          │ URL Lexical     │ │ Page Content    │ │ Download        │
-          │ WHOIS/DNS       │ │ Link Discovery  │ │  Analysis       │
-          │ SSL/TLS         │ │                 │ │                 │
-          │ HTTP Response   │ │ Screenshot      │ │                 │
-          │ Threat Feeds    │ │  Capture        │ │                 │
-          └─────────────────┘ └─────────────────┘ └─────────────────┘
+                       ┌───────────────┴───────────────┐
+              ┌────────▼────────┐             ┌────────▼────────┐
+              │  Address checks │             │  One visit      │
+              │  (thread pool)  │             │  (Playwright)   │
+              ├─────────────────┤             ├─────────────────┤
+              │ URL Lexical     │  landing    │ Loads the link  │
+              │ WHOIS/DNS       │◄────────────┤ Walks on        │
+              │ SSL/TLS         │  domain     │ Records it all  │
+              │ Threat Feeds    │             │                 │
+              └────────┬────────┘             └────────┬────────┘
+                       │                      ┌────────▼────────┐
+                       │                      │  Page Content   │
+                       │                      │  HTTP Response  │
+                       │                      │  Link Discovery │
+                       │                      │  Download       │
+                       │                      └────────┬────────┘
+                       └───────────────┬───────────────┘
+                              ┌────────▼────────┐
+                              │ Detectors, then │
+                              │  the verdict    │
+                              └─────────────────┘
 ```
 
-- **Thread pool analyzers** run concurrently (network I/O bound)
-- **Playwright analyzers** run sequentially on a dedicated thread (browser-bound)
-- **Deferred analyzers** get a browser fallback pass after the thread pool finishes
-- **Thread-local browser pool** - each scan worker thread (up to 8, default 5) maintains its own persistent Playwright/Chromium instance, enabling concurrent scans while avoiding greenlet conflicts
-- **Screenshots** are captured immediately after page content analysis while the page is fresh
+- **Address checks** run at the same time as the visit, and again for the landing domain if it is another one
+- **The visit** (`src/socbox/visit.py`) opens the link once and records screens, redirects, requests, files, copied text and other apps that the page tries to open. Without a browser, one plain request takes its place
+- **The other analyzers** read the recording. None of them opens the link again
+- **Detectors** (`src/socbox/detectors/`) return evidence: a type of attack, whether it is proof, and one sentence. `verdict.py` decides
+- **Browser pool** - each scan worker thread (up to 8, default 5) keeps its own Chromium, so scans can run at the same time
 
 ## OSINT Links
 
@@ -235,6 +251,7 @@ api_keys:
 | `suspicious_tlds` | List of TLDs | TLDs commonly used in phishing (e.g., `.xyz`, `.top`) |
 | `url_shorteners` | List of domains | Known URL shortener services |
 | `abused_hosting_domains` | List of domains | CDN/hosting platforms commonly abused for payload delivery |
+| `interaction` | `enabled`, `email`, `password`, `max_steps` | If and how far a scan walks on after the first page, and the made-up account that it types |
 | `suspicious_extensions` | List of extensions | File extensions flagged as potentially malicious |
 
 ## CLI Usage
@@ -318,6 +335,10 @@ that you can throw away, not on your everyday PC. A scan opens each page in a re
 | `GET` | `/api/kql/{scan_id}` | KQL hunting queries tailored to a completed scan's findings |
 | `GET` | `/api/feeds/import` | Pull live malicious test URLs from URLhaus / OpenPhish |
 
+Scan results name the kind of attack in `attack_type` (`phishing`, `clickfix`, `malware`, `scam`, or
+empty) and list the evidence in `reasons`, strongest first. `final_url` is the landing page, and
+`screens` lists the screenshots with the action that led to each.
+
 ### v1 TAP API (agent / SOAR)
 
 Stable, machine-friendly URL actions - a SlashNext-style TAP contract. Every
@@ -326,7 +347,7 @@ response includes the **final landing URL**. Each action accepts `{"url": ...}`
 
 | Method | Endpoint | Returns |
 |--------|----------|---------|
-| `POST` | `/api/v1/url/scan` | Full result: verdict, `suggested_disposition`, score, `final_url`, `text`, `screenshot_url`, classifications |
+| `POST` | `/api/v1/url/scan` | Full result: verdict, `attack_type`, `reasons`, `suggested_disposition`, score, `final_url`, `text`, `screenshot_url`, classifications |
 | `POST` | `/api/v1/url/text` | `{final_url, text}` - visible text of the final landing page |
 | `POST` | `/api/v1/url/screenshot` | `{final_url, screenshot_url}` |
 | `POST` | `/api/v1/url/threat-intel` | `{final_url, verdict, suggested_disposition, score, confidence, classifications}` |

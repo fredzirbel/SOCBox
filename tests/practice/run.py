@@ -99,7 +99,7 @@ def scan(page: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
 
     started = time.time()
     report = scan_url(f"https://{page['host']}{page['path']}", config)
-    path = page["path"].split("?")[0].split("#")[0]
+    path = page["path"].split("#")[0]
     attack = getattr(report, "attack_type", "")
     return {
         "name": page["name"],
@@ -107,7 +107,8 @@ def scan(page: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         "verdict": report.risk_category.value,
         "type": attack,
         "type_right": bool(page["type"]) and attack == page["type"],
-        "loads": sum(f" {path} " in hit for hit in server.hits[page["host"]]),
+        "loads": sum(f" {path} " in hit and not hit.endswith(" led")
+                     for hit in server.hits[page["host"]]),
         "seconds": time.time() - started,
         "reason": report.recommendation,
     }

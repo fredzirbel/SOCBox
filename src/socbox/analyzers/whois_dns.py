@@ -22,7 +22,7 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
     name = "WHOIS/DNS Inspection"
     weight = 15.0
 
-    def analyze(self, url: str, config: dict[str, Any], *, browser: Any = None) -> AnalyzerResult:
+    def analyze(self, url: str, config: dict[str, Any]) -> AnalyzerResult:
         """Run WHOIS and DNS checks against the URL's domain.
 
         Args:

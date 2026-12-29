@@ -11,7 +11,7 @@ import tldextract
 from Levenshtein import distance as levenshtein_distance
 
 from socbox.analyzers.base import BaseAnalyzer
-from socbox.analyzers.page_content import unmask
+from socbox.brands import unmask
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding
 
 
@@ -25,7 +25,7 @@ class URLLexicalAnalyzer(BaseAnalyzer):
     name = "URL Lexical Analysis"
     weight = 20.0
 
-    def analyze(self, url: str, config: dict[str, Any], *, browser: Any = None) -> AnalyzerResult:
+    def analyze(self, url: str, config: dict[str, Any]) -> AnalyzerResult:
         """Run all lexical checks against the URL.
 
         Args:

@@ -37,7 +37,7 @@ class SSLTLSAnalyzer(BaseAnalyzer):
     name = "SSL/TLS Certificate"
     weight = 15.0
 
-    def analyze(self, url: str, config: dict[str, Any], *, browser: Any = None) -> AnalyzerResult:
+    def analyze(self, url: str, config: dict[str, Any]) -> AnalyzerResult:
         """Retrieve and inspect the SSL certificate for the URL's host.
 
         Args:

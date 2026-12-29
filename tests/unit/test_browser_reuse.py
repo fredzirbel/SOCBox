@@ -22,6 +22,8 @@ class _FakeBrowser:
 
 
 class _FakePlaywright:
+    chromium = None
+
     def stop(self) -> None:
         pass
 
@@ -42,7 +44,7 @@ def _patch(monkeypatch, launches: list) -> None:
 
     monkeypatch.setattr(scanner, "sync_playwright", lambda: _FakeSyncPlaywright())
 
-    def _fake_launch(pw, *, interactive=False):
+    def _fake_launch(chromium, *, interactive=False):
         browser = _FakeBrowser()
         launches.append(browser)
         return browser

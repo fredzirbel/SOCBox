@@ -2,29 +2,20 @@
 
 from __future__ import annotations
 
-import logging
 import re
-import unicodedata
 from difflib import SequenceMatcher
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-import requests
 import tldextract
 from bs4 import BeautifulSoup
 
-from socbox import egress
-from socbox.analyzers.base import BaseAnalyzer
-from socbox.browser import GATE_TEXT_LENGTH, captcha_stayed_closed, captcha_was_solved
+from socbox.analyzers.base import VisitAnalyzer
+from socbox.brands import brand_names, owned_by_brand, plain, unmask
+from socbox.browser import GATE_TEXT_LENGTH
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding, PageFacts
-
-logger = logging.getLogger(__name__)
-
-# Cap the HTML we pull from a (potentially hostile) server so a giant or
-# slow-drip body can't exhaust memory. Downstream page_text is capped at 200k
-# chars anyway, so 3 MB of markup is far more than analysis needs.
-_MAX_HTML_BYTES = 3 * 1024 * 1024
+from socbox.visit import Screen, Visit
 
 _PASSWORD = re.compile(r"^\s*password\s*$", re.IGNORECASE)
 
@@ -51,20 +42,8 @@ _TEXT_INPUT = re.compile(r"^\s*(?:text|email|tel|search)?\s*$", re.IGNORECASE)
 _CAPTCHA_MARKERS = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha")
 
 
-def _plain(text: str) -> str:
-    """Lowercase, and without accents: "K\u00daC\u00d4IN" reads as "kucoin"."""
-    decomposed = unicodedata.normalize("NFKD", text.lower())
-    return "".join(c for c in decomposed if not unicodedata.combining(c))
-
-
-def unmask(name: str) -> str:
-    """Map characters that look alike to one form, so that "robiox" equals "roblox"."""
-    name = _plain(name).replace("rn", "m").replace("vv", "w").replace("cl", "d")
-    return name.translate(str.maketrans("i1|05", "lllos"))
-
-
-class PageContentAnalyzer(BaseAnalyzer):
-    """Analyze the HTML page content for phishing indicators.
+class PageContentAnalyzer(VisitAnalyzer):
+    """Analyze the screens of a visit for phishing indicators.
 
     Detects login forms, brand keyword mismatches, hidden form fields,
     and favicon fingerprinting.
@@ -73,104 +52,39 @@ class PageContentAnalyzer(BaseAnalyzer):
     name = "Page Content Analysis"
     weight = 15.0
 
-    def analyze(self, url: str, config: dict[str, Any], *, browser: Any = None) -> AnalyzerResult:
-        """Fetch and parse the page content for phishing indicators.
-
-        Args:
-            url: The URL to analyze.
-            config: The loaded configuration dictionary.
-
-        Returns:
-            AnalyzerResult with page content findings.
-        """
-        timeout = config.get("requests", {}).get("timeout", 10)
-        user_agent = config.get("requests", {}).get(
-            "user_agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        )
-        verify_ssl = config.get("requests", {}).get("verify_ssl", False)
-
-        extra_findings: list[Finding] = []
-        # Read by the scanner for the threat labels and the verdict.
-        self.facts = facts = PageFacts()
-
-        html_text = ""
-        status_code = 0
-        page_url = url
-        try:
-            # stream=True + a capped read so a hostile server can't exhaust
-            # memory with an unbounded/slow-drip body.
-            response = egress.request(
-                "GET",
-                url,
-                headers={"User-Agent": user_agent},
-                timeout=timeout,
-                verify=verify_ssl,
-                stream=True,
-            )
-            html_text = self._read_capped(response, _MAX_HTML_BYTES)
-            status_code = response.status_code
-            page_url = response.url
-            content_type = response.headers.get("Content-Type", "").lower()
-            response.close()
-        except requests.exceptions.RequestException as exc:
-            logger.debug("Plain request failed for %s: %s", url, exc)
-            hop = urlparse(getattr(exc.request, "url", None) or "").hostname or ""
-            if egress.is_private(hop):
-                facts.problem = (
-                    f"The site leads to a private address ({hop}). SOC Box doesn't open those."
-                )
-        else:
-            blocked_finding = self._detect_security_block(status_code, html_text)
-            if blocked_finding is not None:
-                extra_findings.append(blocked_finding)
-                facts.blocked_as = blocked_finding.description
-            elif status_code < 400 and "text/html" not in content_type:
-                kind = content_type.split(";")[0].strip() or "an unknown type"
-                facts.problem = f"The address returns a file ({kind}), not a web page."
-                return AnalyzerResult(
-                    analyzer_name=self.name,
-                    status=AnalyzerStatus.COMPLETED,
-                    score=0.0,
-                    max_weight=self.weight,
-                    findings=[
-                        Finding(
-                            description="Response is not HTML, skipping content analysis",
-                            score_contribution=0.0,
-                            severity="info",
-                        )
-                    ],
-                )
-
-        # What counts is the page that a visitor sees. Many kits draw it with
-        # JavaScript, and some servers block plain requests, so the browser's
-        # version replaces the raw HTML whenever there is one.
-        rendered = self._fetch_with_browser(url, browser=browser)
-        if rendered is not None:
-            html_text, page_url, status_code = rendered
-        elif not html_text and not extra_findings:
+    def analyze(
+        self, visit: Visit, facts: list[PageFacts], config: dict[str, Any],
+    ) -> AnalyzerResult:
+        """Return the findings of the screen that looks worst."""
+        if not facts:
             return AnalyzerResult(
-                analyzer_name=self.name,
-                status=AnalyzerStatus.ERROR,
-                score=0.0,
-                max_weight=self.weight,
-                error_message="Failed to fetch page via requests and browser",
+                self.name, AnalyzerStatus.ERROR, 0.0, self.weight, error_message=visit.problem,
             )
+        scores = [min(100.0, sum(f.score_contribution for f in p.findings)) for p in facts]
+        worst = scores.index(max(scores))
+        findings = list(facts[worst].findings)
+        if visit.screens[worst].action:
+            findings.append(Finding(f"Seen after: {visit.screens[worst].action}", 0.0, "info"))
+        return AnalyzerResult(
+            self.name, AnalyzerStatus.COMPLETED, scores[worst], self.weight, findings,
+        )
 
-        soup = BeautifulSoup(html_text, "html.parser")
+    def read(self, screen: Screen, visit: Visit, config: dict[str, Any]) -> PageFacts:
+        """Turn one screen into facts for the verdict and findings for the report."""
+        facts = PageFacts()
+        soup = BeautifulSoup(screen.html, "html.parser")
         # A page can replace itself with one that it made up ("blob:https://...").
-        hostname = urlparse(page_url.removeprefix("blob:")).hostname or ""
+        hostname = urlparse(screen.url.removeprefix("blob:")).hostname or ""
 
-        # The provider's warning can also reach only the browser.
-        if not facts.blocked_as and self._is_cloudflare_warning(soup):
-            finding = Finding(
+        warning = self._detect_security_block(screen.status, screen.html)
+        if warning is None and self._is_cloudflare_warning(soup):
+            warning = Finding(
                 description="Cloudflare blocked this page as suspected phishing",
                 score_contribution=30.0,
                 severity="high",
             )
-            extra_findings.append(finding)
-            facts.blocked_as = finding.description
+        if warning is not None:
+            facts.blocked_as = warning.description
 
         for tag in soup.find_all("script"):
             src = tag.get("src")
@@ -195,53 +109,18 @@ class PageContentAnalyzer(BaseAnalyzer):
         )
         facts.form_target = self._foreign_form_target(soup, hostname, password_only=True)
         facts.program_link = self._program_link(soup)
-        facts.problem = self._page_problem(soup, facts, status_code)
+        facts.problem = self._page_problem(soup, facts, screen, visit)
 
-        findings: list[Finding] = list(extra_findings)
-
-        checks = [
+        facts.findings = [finding for finding in (
+            warning,
             self._detect_login_forms(soup),
             self._detect_brand_mismatch(soup, hostname, config),
             self._detect_hidden_fields(soup),
             self._detect_password_input(soup),
             self._detect_form_action_mismatch(soup, hostname),
             self._detect_data_exfil_indicators(soup),
-        ]
-
-        for result in checks:
-            if result is not None:
-                if isinstance(result, list):
-                    findings.extend(result)
-                else:
-                    findings.append(result)
-
-        score = min(100.0, sum(f.score_contribution for f in findings))
-
-        return AnalyzerResult(
-            analyzer_name=self.name,
-            status=AnalyzerStatus.COMPLETED,
-            score=score,
-            max_weight=self.weight,
-            findings=findings,
-        )
-
-    @staticmethod
-    def _read_capped(resp: requests.Response, max_bytes: int) -> str:
-        """Read at most *max_bytes* of the response body and decode to text.
-
-        Reads from the raw stream (decoding transfer/content-encoding) so an
-        oversized or slow-drip body is truncated rather than buffered whole.
-        """
-        try:
-            raw = resp.raw.read(max_bytes + 1, decode_content=True) or b""
-        except Exception:
-            return ""
-        raw = raw[:max_bytes]
-        encoding = resp.encoding or "utf-8"
-        try:
-            return raw.decode(encoding, errors="replace")
-        except (LookupError, TypeError):
-            return raw.decode("utf-8", errors="replace")
+        ) if finding is not None]
+        return facts
 
     @staticmethod
     def _detect_security_block(status_code: int, body_text: str) -> Finding | None:
@@ -308,62 +187,20 @@ class PageContentAnalyzer(BaseAnalyzer):
         return None
 
     @staticmethod
-    def _fetch_with_browser(url: str, *, browser: Any = None) -> tuple[str, str, int] | None:
-        """Open the page in a real browser and return what a visitor would see.
-
-        Args:
-            url: The URL to open.
-            browser: Optional shared Playwright Browser instance. Without one,
-                a new browser is started and closed again.
-
-        Returns:
-            The page's HTML after its scripts ran, its final URL and its HTTP
-            status, or None if the page could not be opened.
-        """
-        from playwright.sync_api import sync_playwright
-
-        from socbox.browser import (
-            create_context,
-            launch_browser,
-            navigate_with_bypass,
-        )
-
-        own_playwright = None
-        context = None
-        try:
-            if browser is None:
-                own_playwright = sync_playwright().start()
-                browser = launch_browser(own_playwright)
-            context = create_context(browser)
-            page = context.new_page()
-            status = navigate_with_bypass(page, url)
-            if status == 0:
-                return None
-            try:
-                page.wait_for_load_state("networkidle", timeout=3000)
-            except Exception as exc:
-                logger.debug("Page kept loading, using it as it is: %s", exc)
-            return page.content()[:_MAX_HTML_BYTES], page.url, status
-        except Exception as exc:
-            logger.error("Browser fetch failed for %s: %s", url, exc)
-            return None
-        finally:
-            if context is not None:
-                context.close()
-            if own_playwright is not None:
-                if browser is not None:
-                    browser.close()
-                own_playwright.stop()
-
-    @staticmethod
-    def _page_problem(soup: BeautifulSoup, facts: PageFacts, status_code: int) -> str:
+    def _page_problem(
+        soup: BeautifulSoup, facts: PageFacts, screen: Screen, visit: Visit,
+    ) -> str:
         """Return why this page says nothing about the site, or "" if it does."""
         if facts.asks_password:
             return ""
-        if captcha_stayed_closed():
+        if visit.captcha == "closed":
             return "The site's CAPTCHA didn't let the browser in. A person has to look."
-        if status_code >= 400:
-            return f"The site answered with an error (HTTP {status_code})."
+        if screen.status >= 400:
+            return f"The site answered with an error (HTTP {screen.status})."
+        if visit.hops and screen is visit.screens[visit.landing]:
+            kind = visit.hops[-1].headers.get("content-type", "text/html").split(";")[0].strip()
+            if "html" not in kind:
+                return f"The address returns a file ({kind}), not a web page."
         scripts = "\n".join(facts.scripts).lower()
         # A short sign-in page can load a CAPTCHA too. A gate has no fields to fill in.
         has_field = any(_TEXT_INPUT.match(i.get("type") or "") for i in soup.find_all("input"))
@@ -371,7 +208,7 @@ class PageContentAnalyzer(BaseAnalyzer):
             not has_field and len(facts.text) < GATE_TEXT_LENGTH
             and any(m in scripts for m in _CAPTCHA_MARKERS)
         ):
-            if captcha_was_solved():
+            if visit.captcha == "solved":
                 return "The CAPTCHA was solved, but no other page came after it."
             return "A CAPTCHA hides the page."
         if len(facts.text) < 20 and soup.find(["input", "img", "canvas", "video", "svg"]) is None:
@@ -451,23 +288,6 @@ class PageContentAnalyzer(BaseAnalyzer):
         title = soup.title.get_text().lower() if soup.title else ""
         return "suspected phishing" in title and "cloudflare" in title
 
-    @staticmethod
-    def _brand_names(brand_fqdn: str, config: dict[str, Any]) -> tuple[str, list[str]]:
-        """Return the brand's domain name and how it is written, main name first."""
-        key = tldextract.extract(brand_fqdn).domain.lower()
-        names = (config.get("brand_names", {}) or {}).get(key, key.capitalize())
-        return key, [names] if isinstance(names, str) else list(names)
-
-    @staticmethod
-    def _owns(key: str, brand_fqdn: str, hostname: str, config: dict[str, Any]) -> bool:
-        """Does the brand own this host? The name alone is no proof (paypal.com.pt)."""
-        site = tldextract.extract(hostname)
-        domain = site.registered_domain.lower()
-        owned = (config.get("brand_domains", {}) or {}).get(key, [])
-        if domain == brand_fqdn.lower() or domain in owned:
-            return True
-        return site.domain.lower() == key and key in (config.get("brands_worldwide", []) or [])
-
     def _brand_address(self, brand: str, hostname: str, config: dict[str, Any]) -> str:
         """Say how the address uses the brand's name: "copy", "part" or ""."""
         domain = tldextract.extract(hostname).domain
@@ -476,7 +296,7 @@ class PageContentAnalyzer(BaseAnalyzer):
             if hostname.endswith("." + host):
                 hostname, domain = hostname.removesuffix("." + host), ""
         for brand_fqdn in config.get("brands", []):
-            key, names = self._brand_names(brand_fqdn, config)
+            key, names = brand_names(brand_fqdn, config)
             if names[0] != brand:
                 continue
             if unmask(domain) == unmask(key):
@@ -492,11 +312,11 @@ class PageContentAnalyzer(BaseAnalyzer):
 
         "Netflix - Sign in" does, "How we use GitHub" doesn't.
         """
-        start = " ".join(_plain(soup.title.get_text() if soup.title else "").split()[:4])
+        start = " ".join(plain(soup.title.get_text() if soup.title else "").split()[:4])
         for brand_fqdn in config.get("brands", []):
-            key, names = self._brand_names(brand_fqdn, config)
+            key, names = brand_names(brand_fqdn, config)
             if names[0] == brand:
-                words = "|".join(re.escape(_plain(name)) for name in [key, *names])
+                words = "|".join(re.escape(plain(name)) for name in [key, *names])
                 return re.match(rf"(?:the )?(?:official )?(?:{words})(?![a-z])", start) is not None
         return False
 
@@ -519,7 +339,7 @@ class PageContentAnalyzer(BaseAnalyzer):
                 field.get("aria-label"),
             ):
                 words = re.findall(r"[^\W_]+", (label or "").lower())
-                rest = [w for w in words if _plain(w) not in _PASSWORD_LABEL_WORDS]
+                rest = [w for w in words if plain(w) not in _PASSWORD_LABEL_WORDS]
                 if len(rest) != 1:
                     continue
                 likeness = SequenceMatcher(None, unmask(rest[0]), unmask("password")).ratio()
@@ -536,13 +356,12 @@ class PageContentAnalyzer(BaseAnalyzer):
         mentions in the text alone are only a small sign: banks and shops name
         Apple and Google all the time.
         """
-        brands = [(*self._brand_names(b, config), b) for b in config.get("brands", [])]
         # A brand's own site may name every other brand.
-        if any(self._owns(key, fqdn, hostname, config) for key, _, fqdn in brands):
+        if owned_by_brand(hostname, config):
             return "", 0, False
 
         def clean(text: str) -> str:
-            return _EVERYDAY_MENTIONS.sub(" ", " ".join(_plain(text).split()))
+            return _EVERYDAY_MENTIONS.sub(" ", " ".join(plain(text).split()))
 
         text = clean(soup.get_text(separator=" "))
         heads = [soup.title.get_text()] if soup.title else []
@@ -551,8 +370,9 @@ class PageContentAnalyzer(BaseAnalyzer):
         head = " \n ".join(clean(part) for part in heads)
 
         mentioned = ("", 0, False)
-        for key, names, _ in brands:
-            words = "|".join(re.escape(_plain(name)) for name in [key, *names])
+        for brand_fqdn in config.get("brands", []):
+            key, names = brand_names(brand_fqdn, config)
+            words = "|".join(re.escape(plain(name)) for name in [key, *names])
             word = re.compile(rf"(?<![a-z0-9])(?:{words})(?![a-z])")
             count = len(word.findall(text))
             if word.search(head):

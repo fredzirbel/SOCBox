@@ -42,6 +42,16 @@ interactive:
   # X display the headed takeover browser renders on (matches the entrypoint).
   display: ":99"
 
+# What a scan does on a page after it opened, like a visitor who falls for it: it
+# types this made-up account into sign-in forms and clicks the button that a lure
+# wants to be clicked. It never types anything on a site of a known brand, and
+# never presses words such as "unsubscribe", "approve" or "pay".
+interaction:
+  enabled: true
+  email: alex.morgan@example.com
+  password: "Harbor-Lamp-4471"
+  max_steps: 4
+
 # Bulk Scan concurrency - how many URLs scan in parallel.
 # Each parallel scan runs its own headed Chrome, so this is bound by RAM/CPU,
 # NOT by a code limit: pushing it too high causes OOM/timeouts and SLOWER scans,

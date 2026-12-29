@@ -68,3 +68,15 @@ def test_no_upn_placeholder_in_download_set() -> None:
         file_download={"sha256": "b" * 64, "filename": "bin.sh"},
     )
     assert all("<UPN>" not in q["query"] for q in qs)
+
+
+def test_queries_cover_the_landing_page_too() -> None:
+    qs = generate_kql_queries(
+        "tracker.com", "https://tracker.com/c/1", category="Malicious File Download",
+        landing_domain="evil.com", file_download={"sha256": "", "filename": ""},
+    )
+    for name in ("URL Clicks", "Email Delivery", "Host Connections"):
+        query = _query_for(qs, name)
+        assert "tracker.com" in query and "evil.com" in query
+    same = generate_kql_queries("evil.com", "https://evil.com/", landing_domain="evil.com")
+    assert _query_for(same, "URL Clicks").count("evil.com") == 1

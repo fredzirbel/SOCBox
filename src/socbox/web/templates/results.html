@@ -235,7 +235,7 @@
     function esc(s) {
         var el = document.createElement("span");
         el.textContent = s || "";
-        return el.innerHTML;
+        return el.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
 
     /* ---- Helper: defang a URL for safe display ---- */
@@ -440,19 +440,23 @@
         var loadingEl = document.getElementById("analyzers-loading");
         if (loadingEl) loadingEl.remove();
 
+        /* A second answer replaces the first: it also covers the page that the link led to. */
+        _analyzerResults = _analyzerResults.filter(function (x) { return x.analyzer_name !== r.analyzer_name; });
         _analyzerResults.push(r);
         renderAnalyzerTable();
 
-        /* Accumulate findings for Copy Report */
-        if (r.status === "COMPLETED" && r.findings) {
-            r.findings.forEach(function (f) {
+        /* Collect findings for Copy Report */
+        _reportData.findings = [];
+        _analyzerResults.forEach(function (x) {
+            if (x.status !== "COMPLETED") return;
+            (x.findings || []).forEach(function (f) {
                 _reportData.findings.push({
                     severity: f.severity,
                     description: f.description,
                     score: f.score_contribution
                 });
             });
-        }
+        });
     });
 
     es.addEventListener("score_breakdown", function (e) {
@@ -462,9 +466,8 @@
     });
 
     var _screenshotState = {
-        singleFilename: null,
         singleReceived: false,
-        multi: null
+        screens: []
     };
 
     function setScreenshotTitle(n) {
@@ -476,8 +479,7 @@
         var h = '<div class="multi-screenshot-item">' +
             '<div class="multi-screenshot-label' + (labelCls ? ' ' + labelCls : '') + '">' + esc(label) + '</div>';
         if (urlText) h += '<div class="multi-screenshot-url">' + esc(defang(urlText)) + '</div>';
-        h += '<img src="/screenshots/' + esc(filename) + '" alt="' + esc(label) +
-            '" class="screenshot-img" title="Click to enlarge">';
+        h += '<img src="/screenshots/' + esc(filename) + '" alt="Screenshot" class="screenshot-img" title="Click to enlarge">';
         h += '<div class="screenshot-actions">' +
             '<button type="button" class="copy-img-link" data-img="/screenshots/' + esc(filename) + '">Copy screenshot URL</button>' +
             '</div></div>';
@@ -488,16 +490,12 @@
         var body = document.getElementById("screenshot-body");
         if (!body) return;
 
-        var multi = _screenshotState.multi || {};
-        var initial = multi.initial || _screenshotState.singleFilename;
-        if (initial || multi.cta) {
-            var count = 0;
-            var html = '<div class="multi-screenshot-grid">';
-            if (initial) { html += shotItemHtml("Initial Page", "", multi.initial_url, initial); count++; }
-            if (multi.cta) { html += shotItemHtml("After Click: " + (multi.cta_text || "CTA"), "label-cta", multi.cta_url, multi.cta); count++; }
-            html += '</div>';
-            body.innerHTML = html;
-            setScreenshotTitle(count);
+        var screens = _screenshotState.screens;
+        if (screens.length) {
+            body.innerHTML = '<div class="multi-screenshot-grid">' + screens.map(function (s) {
+                return shotItemHtml(s.action || "Initial Page", s.action ? "label-cta" : "", s.url, s.filename);
+            }).join("") + '</div>';
+            setScreenshotTitle(screens.length);
             return;
         }
 
@@ -517,7 +515,6 @@
     es.addEventListener("screenshot", function (e) {
         var d = JSON.parse(e.data);
         _screenshotState.singleReceived = true;
-        _screenshotState.singleFilename = d.filename || null;
         renderScreenshots();
     });
 
@@ -711,7 +708,7 @@
     /* ---- multi_screenshots ---- */
     es.addEventListener("multi_screenshots", function (e) {
         var d = JSON.parse(e.data);
-        _screenshotState.multi = d;
+        _screenshotState.screens = d.screens || [];
         renderScreenshots();
     });
 
@@ -951,43 +948,20 @@
 </div>
 
 <!-- Screenshot -->
-{% set shot_ns = namespace(count=0) %}
-{% if multi_screenshots and (multi_screenshots.get('initial') or multi_screenshots.get('cta')) %}
-    {% if multi_screenshots.get('initial') or screenshot_filename %}{% set shot_ns.count = shot_ns.count + 1 %}{% endif %}
-    {% if multi_screenshots.get('cta') %}{% set shot_ns.count = shot_ns.count + 1 %}{% endif %}
-{% elif screenshot_filename %}{% set shot_ns.count = 1 %}{% endif %}
 <section class="card">
     <details open>
-        <summary class="section-toggle">{{ "Screenshot" if shot_ns.count == 1 else "Screenshots" }}</summary>
+        <summary class="section-toggle">{{ "Screenshots" if r.screens|length > 1 else "Screenshot" }}</summary>
         <div class="section-body">
-            {% if multi_screenshots and (multi_screenshots.get('initial') or multi_screenshots.get('cta')) %}
+            {% if r.screens %}
             <div class="multi-screenshot-grid">
-                {% if multi_screenshots.get('initial') or screenshot_filename %}
-                {% set initial_file = multi_screenshots.get('initial') or screenshot_filename %}
+                {% for s in r.screens %}
                 <div class="multi-screenshot-item">
-                    <div class="multi-screenshot-label">Initial Page</div>
-                    {% if multi_screenshots.get('initial_url') %}
-                    <div class="multi-screenshot-url">{{ multi_screenshots.initial_url|defang }}</div>
-                    {% endif %}
-                    <img src="/screenshots/{{ initial_file }}" alt="Initial page" class="screenshot-img" title="Click to enlarge">
-                    <div class="screenshot-actions"><button type="button" class="copy-img-link" data-img="/screenshots/{{ initial_file }}">Copy screenshot URL</button></div>
+                    <div class="multi-screenshot-label{{ ' label-cta' if s.action }}">{{ s.action or "Initial Page" }}</div>
+                    <div class="multi-screenshot-url">{{ s.url|defang }}</div>
+                    <img src="/screenshots/{{ s.filename }}" alt="Screenshot" class="screenshot-img" title="Click to enlarge">
+                    <div class="screenshot-actions"><button type="button" class="copy-img-link" data-img="/screenshots/{{ s.filename }}">Copy screenshot URL</button></div>
                 </div>
-                {% endif %}
-                {% if multi_screenshots.get('cta') %}
-                <div class="multi-screenshot-item">
-                    <div class="multi-screenshot-label label-cta">After Click: {{ multi_screenshots.get('cta_text', 'CTA') }}</div>
-                    {% if multi_screenshots.get('cta_url') %}
-                    <div class="multi-screenshot-url">{{ multi_screenshots.cta_url|defang }}</div>
-                    {% endif %}
-                    <img src="/screenshots/{{ multi_screenshots.cta }}" alt="After CTA click" class="screenshot-img" title="Click to enlarge">
-                    <div class="screenshot-actions"><button type="button" class="copy-img-link" data-img="/screenshots/{{ multi_screenshots.cta }}">Copy screenshot URL</button></div>
-                </div>
-                {% endif %}
-            </div>
-            {% elif screenshot_filename %}
-            <div class="screenshot-wrapper">
-                <img src="/screenshots/{{ screenshot_filename }}" alt="Screenshot of {{ r.url }}" class="screenshot-img" title="Click to enlarge">
-                <div class="screenshot-actions"><button type="button" class="copy-img-link" data-img="/screenshots/{{ screenshot_filename }}">Copy screenshot URL</button></div>
+                {% endfor %}
             </div>
             {% else %}
             <div class="screenshot-unavailable">
@@ -1075,20 +1049,11 @@
         <summary class="section-toggle">File Download Analysis</summary>
         <div class="section-body">
 
-            {% if r.file_download.cloudflare_blocked %}
-            <div class="cf-block-banner">
-                <strong>&#9888; Cloudflare Phishing Interstitial Detected</strong>
-                <p>Cloudflare has flagged this URL as suspected phishing. The file download is gated behind a Turnstile challenge that cannot be solved in an automated environment. Use the manual hash lookup below to complete the analysis.</p>
-            </div>
-            {% endif %}
-
             <div class="file-dl-stack">
                 <!-- Filename header -->
                 <div class="file-dl-filename">
                     {% if r.file_download.filename %}
                         <span class="file-dl-filename-label">File name:</span> {{ r.file_download.filename }}<button class="copy-chip" data-copy="{{ r.file_download.filename }}" title="Copy">&#128203;</button>
-                    {% elif r.file_download.cloudflare_blocked %}
-                        <span class="muted" style="font-weight:400;">Unknown filename - hidden behind Cloudflare interstitial</span>
                     {% else %}
                         <span class="muted" style="font-weight:400;">Unknown filename</span>
                     {% endif %}
@@ -1134,11 +1099,7 @@
                             <code class="hash-value">{{ r.file_download.sha256 }}</code><button class="copy-chip" data-copy="{{ r.file_download.sha256 }}" title="Copy">&#128203;</button>
                             {% else %}
                             <span class="muted" id="hash-empty-msg">
-                                {% if r.file_download.cloudflare_blocked %}
                                 Could not retrieve file - use manual lookup below
-                                {% else %}
-                                Could not compute hash
-                                {% endif %}
                             </span>
                             {% endif %}
                         </span>
@@ -1607,7 +1568,7 @@
     function esc(s) {
         var el = document.createElement("span");
         el.textContent = s || "";
-        return el.innerHTML;
+        return el.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
 
 })();

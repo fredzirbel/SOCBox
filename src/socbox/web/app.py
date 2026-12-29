@@ -35,6 +35,7 @@ from socbox import store
 from socbox.config import get_api_key, load_config
 from socbox.enrich import enrich_ips
 from socbox.feeds.virustotal import scanned_engine_total
+from socbox.models import ScanReport
 from socbox.netguard import target_block_reason
 from socbox.scanner import scan_url, shutdown_browser
 from socbox.web.auth import (
@@ -250,7 +251,6 @@ def _serialize_scans() -> list[dict]:
             "scan_id": entry["scan_id"],
             "domain": entry["domain"],
             "ip": entry["ip"],
-            "screenshot_filename": entry["screenshot_filename"],
             "disposition": entry.get("disposition"),
             "report": asdict(entry["report"]),
         }
@@ -279,7 +279,6 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
         FileDownloadInfo,
         Finding,
         RiskCategory,
-        ScanReport,
         ThreatClassification,
     )
 
@@ -349,11 +348,14 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
                 resolved_ip=rd.get("resolved_ip", ""),
                 discovered_links=discovered_links,
                 file_download=file_download,
-                multi_screenshots=rd.get("multi_screenshots", {}) or {},
+                screens=rd.get("screens", []),
                 threat_classifications=classifications,
                 score_breakdown=rd.get("score_breakdown", {}) or {},
                 final_url=rd.get("final_url", ""),
                 page_text=rd.get("page_text", ""),
+                verdict_without_feeds=rd.get("verdict_without_feeds", ""),
+                attack_type=rd.get("attack_type", ""),
+                reasons=rd.get("reasons", []),
             )
 
             scans[entry["scan_id"]] = {
@@ -361,7 +363,6 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
                 "report": report,
                 "domain": entry.get("domain", ""),
                 "ip": entry.get("ip", ""),
-                "screenshot_filename": entry.get("screenshot_filename", ""),
                 "disposition": entry.get("disposition"),
             }
         except Exception as exc:
@@ -427,6 +428,31 @@ def _save_cache() -> None:
         store.save_entries(_serialize_scans())
     except Exception as exc:
         logger.warning("Failed to save scan store: %s", exc)
+
+
+def _run_scan(url: str) -> dict[str, Any]:
+    """Scan *url* on a worker thread that owns a browser. Return the store entry."""
+    report = scan_url(url, _config, screenshot_dir=str(_SCREENSHOT_DIR))
+    return _store_report(uuid.uuid4().hex[:12], report)
+
+
+def _store_report(scan_id: str, report: ScanReport) -> dict[str, Any]:
+    """Add the lookups that every report needs, keep it, and return its store entry."""
+    domain, ip = site_domain(report.url), _resolve_ip(report.url)
+    report.resolved_ip = ip
+    report.osint_links = generate_osint_links(
+        report.url, domain, ip, redirect_chain=report.redirect_chain,
+    )
+    entry = {
+        "scan_id": scan_id,
+        "report": report,
+        "domain": domain,
+        "ip": ip,
+    }
+    with _scans_lock:
+        _scans[scan_id] = entry
+    _save_cache()
+    return entry
 
 
 # ---------------------------------------------------------------------------
@@ -614,42 +640,8 @@ def scan(request: Request, url: str = Form(...)) -> RedirectResponse:
         url = f"https://{url}"
     _enforce_ssrf(url)
 
-    scan_id = uuid.uuid4().hex[:12]
-
-    # Run the scan on the dedicated executor thread (browser persistence)
-    future = _scan_executor.submit(
-        scan_url,
-        url=url,
-        config=_config,
-        passive_only=False,
-        screenshot_dir=str(_SCREENSHOT_DIR),
-    )
-    report = future.result()  # Block until complete
-
-    # Resolve IP & generate OSINT links
-    domain = site_domain(url)
-    ip = _resolve_ip(url)
-
-    report.resolved_ip = ip
-    report.osint_links = generate_osint_links(url, domain, ip)
-
-    # Derive screenshot filename for the template (relative to /screenshots/)
-    screenshot_filename = ""
-    if report.screenshot_path:
-        screenshot_filename = Path(report.screenshot_path).name
-
-    with _scans_lock:
-        _scans[scan_id] = {
-            "scan_id": scan_id,
-            "report": report,
-            "domain": domain,
-            "ip": ip,
-            "screenshot_filename": screenshot_filename,
-        }
-
-    _save_cache()
-
-    return RedirectResponse(url=f"/results/{scan_id}", status_code=303)
+    entry = _scan_executor.submit(_run_scan, url).result()  # Block until complete
+    return RedirectResponse(url=f"/results/{entry['scan_id']}", status_code=303)
 
 
 @app.post("/api/scan")
@@ -730,31 +722,9 @@ async def api_scan(request: Request) -> JSONResponse:
                 human_present=human_present,
             )
 
-            report.resolved_ip = ip
-
-            # Regenerate OSINT links now that we have the redirect chain
-            osint_final = generate_osint_links(
-                url, domain, ip,
-                redirect_chain=report.redirect_chain,
-            )
-            report.osint_links = osint_final
-
-            # Re-emit OSINT links so the streaming UI gets redirect entries
-            on_event("osint", {"links": osint_final})
-
-            screenshot_filename = ""
-            if report.screenshot_path:
-                screenshot_filename = Path(report.screenshot_path).name
-
-            with _scans_lock:
-                _scans[scan_id] = {
-                    "scan_id": scan_id,
-                    "report": report,
-                    "domain": domain,
-                    "ip": ip,
-                    "screenshot_filename": screenshot_filename,
-                }
-            _save_cache()
+            _store_report(scan_id, report)
+            # Now with the pages that the link led to
+            on_event("osint", {"links": report.osint_links})
 
         except Exception as exc:
             logger.error("Scan failed for %s: %s", url, exc)
@@ -885,9 +855,6 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
     # evidence, finding text) that could otherwise break out with </script>.
     report_json = _json_script_safe(_report_to_copydata(entry))
 
-    # Extract multi-screenshot data for the template
-    multi_ss = getattr(entry["report"], "multi_screenshots", {}) or {}
-
     # Render-ready analyzer rows (merged with contributions, sorted by impact)
     analyzer_rows, max_contrib = _analyzer_rows(entry["report"])
 
@@ -898,7 +865,6 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
             "streaming": False,
             "report_json": report_json,
             "bulk_id": bulk_id,
-            "multi_screenshots": multi_ss,
             "breakdown": entry["report"].score_breakdown or {},
             "analyzer_rows": analyzer_rows,
             "max_contrib": max_contrib,
@@ -1084,51 +1050,14 @@ async def api_scan_sync(request: Request) -> JSONResponse:
         url = f"https://{url}"
     _enforce_ssrf(url)
 
-    scan_id = uuid.uuid4().hex[:12]
-
-    domain = site_domain(url)
-    ip = _resolve_ip(url)
-    loop = asyncio.get_event_loop()
-
-    def run_scan():
-        """Execute the scan on the dedicated executor thread."""
-        report = scan_url(
-            url=url,
-            config=_config,
-            passive_only=False,
-            screenshot_dir=str(_SCREENSHOT_DIR),
-        )
-        report.resolved_ip = ip
-        report.osint_links = generate_osint_links(
-            url, domain, ip,
-            redirect_chain=report.redirect_chain,
-        )
-        return report
-
     try:
-        report = await loop.run_in_executor(_scan_executor, run_scan)
+        entry = await asyncio.get_event_loop().run_in_executor(_scan_executor, _run_scan, url)
     except Exception as exc:
         return JSONResponse(
             {"error": f"Scan failed: {exc}"},
             status_code=500,
         )
 
-    screenshot_filename = ""
-    if report.screenshot_path:
-        screenshot_filename = Path(report.screenshot_path).name
-
-    with _scans_lock:
-        _scans[scan_id] = {
-            "scan_id": scan_id,
-            "report": report,
-            "domain": domain,
-            "ip": ip,
-            "screenshot_filename": screenshot_filename,
-        }
-    _save_cache()
-
-    with _scans_lock:
-        entry = _scans[scan_id]
     return JSONResponse(_serialize_report(entry))
 
 
@@ -1172,6 +1101,8 @@ def _report_to_tap(entry: dict, scan_id: str) -> dict[str, Any]:
         "text": report.page_text or "",
         "classifications": [asdict(c) for c in report.threat_classifications],
         "recommendation": report.recommendation,
+        "attack_type": report.attack_type,
+        "reasons": report.reasons,
     }
 
 
@@ -1184,31 +1115,8 @@ async def _v1_run_scan(url_raw: str) -> tuple[str, dict] | tuple[None, None]:
         url = f"https://{url}"
     _enforce_ssrf(url)
 
-    scan_id = uuid.uuid4().hex[:12]
-    domain = site_domain(url)
-    ip = _resolve_ip(url)
-
-    def run_scan():
-        report = scan_url(
-            url=url, config=_config, passive_only=False,
-            screenshot_dir=str(_SCREENSHOT_DIR),
-        )
-        report.resolved_ip = ip
-        report.osint_links = generate_osint_links(
-            url, domain, ip, redirect_chain=report.redirect_chain,
-        )
-        return report
-
-    report = await asyncio.get_event_loop().run_in_executor(_scan_executor, run_scan)
-    screenshot_filename = Path(report.screenshot_path).name if report.screenshot_path else ""
-    with _scans_lock:
-        _scans[scan_id] = {
-            "scan_id": scan_id, "report": report, "domain": domain,
-            "ip": ip, "screenshot_filename": screenshot_filename,
-        }
-    _save_cache()
-    with _scans_lock:
-        return scan_id, _scans[scan_id]
+    entry = await asyncio.get_event_loop().run_in_executor(_scan_executor, _run_scan, url)
+    return entry["scan_id"], entry
 
 
 async def _v1_resolve(request: Request) -> tuple[str, dict] | tuple[None, None]:
@@ -1329,26 +1237,9 @@ def _run_async_job(job_id: str, url: str, callback: str) -> None:
     try:
         if not url.startswith(("http://", "https://")):
             url = f"https://{url}"
-        scan_id = uuid.uuid4().hex[:12]
-        domain = site_domain(url)
-        ip = _resolve_ip(url)
-        report = scan_url(
-            url=url, config=_config, passive_only=False,
-            screenshot_dir=str(_SCREENSHOT_DIR),
-        )
-        report.resolved_ip = ip
-        report.osint_links = generate_osint_links(
-            url, domain, ip, redirect_chain=report.redirect_chain,
-        )
-        sf = Path(report.screenshot_path).name if report.screenshot_path else ""
-        with _scans_lock:
-            _scans[scan_id] = {
-                "scan_id": scan_id, "report": report, "domain": domain,
-                "ip": ip, "screenshot_filename": sf, "disposition": None,
-            }
-        _save_cache()
-        with _scans_lock:
-            result = _report_to_tap(_scans[scan_id], scan_id)
+        entry = _run_scan(url)
+        scan_id = entry["scan_id"]
+        result = _report_to_tap(entry, scan_id)
         with _jobs_lock:
             _jobs[job_id].update(status="done", scan_id=scan_id, result=result)
         if callback:
@@ -1562,6 +1453,7 @@ async def api_kql(scan_id: str) -> JSONResponse:
     kql_queries = generate_kql_queries(
         domain=entry.get("domain", ""),
         url=report.url,
+        landing_domain=site_domain(report.final_url),
         category=report.risk_category.value,
         file_download=asdict(file_dl) if file_dl else None,
         resolved_ip=entry.get("ip", ""),
