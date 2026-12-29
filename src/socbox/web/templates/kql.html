@@ -54,7 +54,11 @@
 <script>
 (function () {
   "use strict";
-  function esc(s) { var el = document.createElement("span"); el.textContent = (s == null ? "" : String(s)); return el.innerHTML; }
+  function esc(s) {
+    return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, function (c) {
+      return "&#" + c.charCodeAt(0) + ";";
+    });
+  }
 
   var labels = { ips: "IPs", domains: "Domains", urls: "URLs", sha256: "SHA256", sha1: "SHA1", md5: "MD5", emails: "Emails" };
 

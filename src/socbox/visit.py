@@ -45,6 +45,7 @@ from socbox.browser import (
     wait_for_manual_captcha_solve,
     wait_in_takeover,
 )
+from socbox.commands import close_gaps
 from socbox.screenshot import take_screenshot
 
 logger = logging.getLogger(__name__)
@@ -706,7 +707,7 @@ class _Visitor:
 
     def _copied(self, text: str) -> None:
         if text:
-            _keep(self.visit.clipboard, str(text))
+            _keep(self.visit.clipboard, close_gaps(str(text)[:_MAX_HTML]))
 
     def _read_cookies(self) -> None:
         """Note the names of the cookies that pages set. Only finished answers have them."""

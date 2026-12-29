@@ -17,6 +17,7 @@ services:
   socbox:
     build: .
     container_name: socbox
+    init: true  # cleans up after the browsers that ended
     ports:
       # host 8080 -> container 8000 (8080 sidesteps Windows reserved ports)
       # 127.0.0.1 = only this computer. Set up single sign-on and turn off
