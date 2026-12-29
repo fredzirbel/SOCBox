@@ -169,6 +169,34 @@ _LOOK = """() => {
     };
 }"""
 
+# Only the text that a visitor can read. Invisible text makes a lure look like an article.
+_VISIBLE_TEXT = """() => {
+    const hidden = new Set(), texts = [];
+    const walker = document.createTreeWalker(document.body, 5);  // elements and texts
+    for (let i = 0, node; i < 50000 && (node = walker.nextNode()); i++) {
+        const isText = node.nodeType === 3, outer = node.parentElement;
+        const el = isText ? outer : node;
+        if (hidden.has(outer) || (
+            outer.localName === 'details' && !outer.open && node.localName !== 'summary'
+        )) { hidden.add(node); continue; }
+        if (isText && !node.data.trim()) continue;
+        const style = getComputedStyle(el), box = el.getBoundingClientRect();
+        if (!isText) {
+            if (style.display === 'none' || style.opacity < 0.05 ||
+                (style.overflow !== 'visible' && (box.width < 2 || box.height < 2))) hidden.add(el);
+            continue;
+        }
+        const range = document.createRange();
+        range.selectNode(node);
+        const place = range.getBoundingClientRect();
+        if (place.width && place.right + scrollX > 0 && place.bottom + scrollY > 0 &&
+            style.visibility === 'visible' && parseFloat(style.fontSize) > 1) {
+            texts.push(node.data.trim());
+        }
+    }
+    return texts.join(' ').slice(0, 200000);
+}"""
+
 # A script fills in fields without a trace in the HTML. This leaves one.
 _SHOW_VALUES = """() => document
     .querySelectorAll('input:not([type]),input[type=text],input[type=email]')
@@ -337,6 +365,7 @@ class Screen(_Recorded):
     html: str  # with the HTML of the frames that are part of the page
     status: int = 200
     screenshot: str = ""  # file name in the screenshot folder
+    text: str = ""  # what a visitor can read, of all frames. "" if nobody looked
 
 
 @dataclass
@@ -861,11 +890,12 @@ class _Visitor:
         if look == self.look or not self.page.url.startswith(("http", "blob:")):
             return False
         self.look = look
-        html = ""
+        html = text = ""
         for frame in self._frames():
             try:
                 frame.evaluate(_SHOW_VALUES)
                 html += frame.content()[:_MAX_HTML] + "\n"
+                text += frame.evaluate(_VISIBLE_TEXT) + " "
             except Exception as exc:
                 logger.debug("Could not read a frame of %s: %s", self.page.url, exc)
         document = next((
@@ -874,7 +904,7 @@ class _Visitor:
         ), None)
         screen = Screen(
             self.action, self.page.url, self.page.title(), html,
-            document.status if document else 200,
+            document.status if document else 200, text=text.strip(),
         )
         self.visit.screens.append(screen)
         self.stuck = self.stuck or self.frame_missing

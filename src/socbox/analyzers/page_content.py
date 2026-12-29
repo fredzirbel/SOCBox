@@ -12,8 +12,19 @@ import tldextract
 from bs4 import BeautifulSoup, NavigableString, Tag
 
 from socbox.analyzers.base import VisitAnalyzer
-from socbox.brands import brand_names, on_free_host, owned_by_brand, plain, unmask
+from socbox.brands import (
+    brand_names,
+    brand_words,
+    on_free_host,
+    owned_by_brand,
+    plain,
+    unmask,
+    unmix,
+    uses_name,
+    without_own_name,
+)
 from socbox.browser import GATE_TEXT_LENGTH
+from socbox.classification import LURE_TEXT_LENGTH
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding, PageFacts
 from socbox.visit import Screen, Visit
 
@@ -65,6 +76,7 @@ _OKTA_CODE = re.compile(
 # Links to the real sign-in services that a lure page sends its visitor to
 _IDENTITY_LINK = re.compile(
     r"(?<![\w.-])(?:login\.microsoftonline\.com/|login\.microsoft\.com/|login\.live\.com/"
+    r"|(?:login|sts)\.windows\.net/|login\.microsoftonline\.us/"
     r"|accounts\.google\.com/|(?:www\.)?microsoft\.com/(?:devicelogin|link)\b|aka\.ms/devicelogin"
     r"|(?:www\.)?google\.com/device\b|github\.com/login/device)[^\s\"'<>\\`]{0,2000}",
     re.IGNORECASE,
@@ -81,6 +93,8 @@ _CHAT_BOT = re.compile(
     r"(api\.telegram\.org)/bot|(discord(?:app)?\.com)/api/webhooks|(hooks\.slack\.com)/", re.I,
 )
 
+_MAX_FIELDS = 1000  # that are looked at closely
+
 _CAPTCHA_MARKERS = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha")
 
 
@@ -89,6 +103,45 @@ def is_user_code(text: str) -> bool:
     return _USER_CODE.fullmatch(text) is not None and not text.isdigit() and (
         any(c.isdigit() for c in text) or not re.search("[AEIOUY]", text)
     )
+
+
+_INVISIBLE = re.compile(
+    r"display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?![.\d])|font-size\s*:\s*0"
+    r"|(?:left|top|text-indent)\s*:\s*-\d{3,}|(?:width|height)\s*:\s*[01](?:px)?\s*(?:;|$)",
+    re.IGNORECASE,
+)
+
+
+def visible_text(markup: str) -> str:
+    """Return the text of a page without the parts that it plainly hides."""
+    soup = BeautifulSoup(markup, "html.parser")
+    for tag in soup.find_all(["script", "style", "template", "noscript"]):
+        tag.decompose()
+    for tag in soup.find_all(style=_INVISIBLE) + soup.find_all(hidden=True):
+        if not tag.decomposed:
+            tag.decompose()
+    shown = [i.get("value") or "" for i in soup.find_all("input")
+             if (i.get("type") or "text").lower() == "text"]
+    return " ".join([soup.get_text(" ", strip=True), *shown])
+
+
+def outermost(soup: BeautifulSoup, name: str) -> list[Tag]:
+    """Return the tags with this name that are not inside of each other.
+
+    HTML knows no form in a form. Reading each one of thousands of nested ones takes forever.
+    """
+    tags: list[Tag] = []
+    nested: set[int] = set()
+    for tag in soup.find_all(name):
+        if id(tag) not in nested:
+            tags.append(tag)
+            nested.update(id(inner) for inner in tag.find_all(name))
+    return tags
+
+
+def field_labels(soup: BeautifulSoup) -> dict[Any, str]:
+    """Return the text of the label for each id of a field."""
+    return {tag.get("for"): tag.get_text(" ")[:1000] for tag in outermost(soup, "label")}
 
 
 def _other_words(text: str) -> list[str]:
@@ -105,6 +158,7 @@ class PageContentAnalyzer(VisitAnalyzer):
 
     name = "Page Content Analysis"
     weight = 15.0
+    known: frozenset[str] = frozenset()  # words of brand names
 
     def analyze(
         self, visit: Visit, facts: list[PageFacts], config: dict[str, Any],
@@ -148,8 +202,11 @@ class PageContentAnalyzer(VisitAnalyzer):
             if body and body.strip():
                 facts.scripts.append(body[:50000])
         facts.host = hostname
-        facts.text = soup.get_text(" ", strip=True)[:200000]
-        brand, _, prominent = self._foreign_brand(soup, hostname, config)
+        self.known = brand_words(config)
+        facts.links = [str(a["href"])[:2000] for a in soup.find_all("a", href=True, limit=2000)]
+        facts.text = self._text(soup, screen)
+        named = self._foreign_brand(soup, hostname, config)
+        brand, _, prominent = named
         if prominent:
             facts.brand = brand
             facts.brand_address = self._brand_address(brand, hostname, config)
@@ -171,13 +228,26 @@ class PageContentAnalyzer(VisitAnalyzer):
         facts.findings = [finding for finding in (
             warning,
             self._detect_login_forms(soup),
-            self._detect_brand_mismatch(soup, hostname, config),
+            self._detect_brand_mismatch(named, hostname),
             self._detect_hidden_fields(soup),
             self._detect_password_input(soup),
             self._detect_form_action_mismatch(soup, hostname),
             self._detect_data_exfil_indicators(soup),
         ) if finding is not None]
         return facts
+
+    def _text(self, soup: BeautifulSoup, screen: Screen) -> str:
+        """Return the text of the page, as the rules read it.
+
+        Attackers hide long texts in short lures, so that these look like articles. So a
+        long page counts only with the text that a visitor sees.
+        """
+        text = unmix(soup.get_text(" ", strip=True), self.known)
+        if len(text) > LURE_TEXT_LENGTH:
+            title = soup.title.get_text(" ", strip=True)[:300] if soup.title else ""
+            seen = f"{title} {screen.text}" if screen.text else visible_text(screen.html)
+            text = unmix(seen, self.known) if seen.strip() else text
+        return text[:200000]
 
     def _read_sign_in(
         self, soup: BeautifulSoup, facts: PageFacts, config: dict[str, Any],
@@ -213,7 +283,7 @@ class PageContentAnalyzer(VisitAnalyzer):
             or any("url(" in style.get_text() for style in soup.find_all("style"))
         )
         # A contact form may well write to a chat. A page that is only a login has no such excuse.
-        if soup.find("textarea") is None and len(soup.find_all("form")) < 2:
+        if soup.find("textarea") is None and len(outermost(soup, "form")) < 2:
             bot = _CHAT_BOT.search("\n".join(facts.scripts))
             facts.chat_bot = next(filter(None, bot.groups()), "") if bot else ""
 
@@ -247,7 +317,7 @@ class PageContentAnalyzer(VisitAnalyzer):
     def _logos(soup: BeautifulSoup) -> list[str]:
         """Return the names of the first pictures, without "Sign in with" buttons and the footer."""
         names: list[str] = []
-        for tag in soup.find_all(["img", "svg"]):
+        for tag in soup.find_all(["img", "svg"], limit=200):
             name = tag.get("alt") or tag.get("aria-label") or tag.get("title") or ""
             if not name.strip():
                 continue
@@ -288,18 +358,18 @@ class PageContentAnalyzer(VisitAnalyzer):
             return False
         name = re.compile(rf"(?<![a-z0-9])(?:{words})(?![a-z0-9])")
         # "Sign in with Microsoft" is a button on other people's sites.
-        text = " ".join(plain(facts.text).split())
+        text = " ".join(plain(facts.text, self.known).split())
         if any(name.search(m.group()) for m in _EVERYDAY_MENTIONS.finditer(text)):
             return False
-        logos = [plain(logo) for logo in self._logos(soup)]
+        logos = [plain(logo, self.known) for logo in self._logos(soup)]
         if not any(name.search(logo) for logo in logos):
             return False
         # A company that runs the site puts its name somewhere on it.
         site = tldextract.extract(facts.host).domain.replace("-", "")
         if len(site) >= 4 and site in re.sub(r"[\W_]", "", text):
             return False
-        title = plain(soup.title.get_text()[:300]) if soup.title else ""
-        heading = [plain(text) for text in self._headings(soup)[:1]]
+        title = plain(soup.title.get_text()[:300], self.known) if soup.title else ""
+        heading = [plain(text, self.known) for text in self._headings(soup)[:1]]
         return not any(_other_words(name.sub(" ", text)) for text in [title, *heading, *logos])
 
     def _organization(self, soup: BeautifulSoup, hostname: str) -> str:
@@ -308,7 +378,7 @@ class PageContentAnalyzer(VisitAnalyzer):
         parts = re.split(r"\s[-|\u2013\u2014:\u00b7]\s", title)
         host = plain(hostname).replace("-", "")
         for text in [*self._logos(soup)[:1], *parts]:
-            words = _other_words(plain(text))
+            words = _other_words(plain(text, self.known))
             if not words or len(words) > 5:
                 continue
             initials = "".join(w[0] for w in words)
@@ -329,18 +399,19 @@ class PageContentAnalyzer(VisitAnalyzer):
         facts.identity_links = [f"https://{link}" for link in list(dict.fromkeys(links))[:20]]
         if len(facts.text) > _SHORT_TEXT_LENGTH:
             return
-        letters = ""
+        letters, tried = "", 0
         for text in soup.find_all(string=True):
-            word = text.strip()
-            if not word or type(text) is not NavigableString or text.find_parent(
-                ["pre", "code", "title"],
-            ):
+            word = unmix(text.strip())
+            if not word or type(text) is not NavigableString:
                 continue
             letters = letters + word if len(word) == 1 else ""  # one box for each letter
-            for code in (word, letters):
-                if is_user_code(code):
-                    facts.user_code = code
-                    return
+            code = next((code for code in (word, letters) if is_user_code(code)), "")
+            if code and text.find_parent(["pre", "code", "title"]) is None:
+                facts.user_code = code
+                return
+            tried += bool(code)
+            if tried > _MAX_FIELDS:
+                break
         for field in soup.find_all("input", readonly=True):
             if is_user_code((field.get("value") or "").strip()):
                 facts.user_code = field["value"].strip()
@@ -448,8 +519,7 @@ class PageContentAnalyzer(VisitAnalyzer):
         Returns:
             Finding if login forms are detected.
         """
-        forms = soup.find_all("form")
-        for form in forms:
+        for form in outermost(soup, "form"):
             inputs = form.find_all("input")
             input_types = {inp.get("type", "text").lower() for inp in inputs}
             input_names = {(inp.get("name") or "").lower() for inp in inputs}
@@ -469,19 +539,18 @@ class PageContentAnalyzer(VisitAnalyzer):
         return None
 
     def _detect_brand_mismatch(
-        self, soup: BeautifulSoup, hostname: str, config: dict[str, Any]
+        self, named: tuple[str, int, bool], hostname: str,
     ) -> Finding | None:
         """Report a brand that the page names on a domain that isn't the brand's.
 
         Args:
-            soup: Parsed HTML content.
+            named: What _foreign_brand found.
             hostname: The host of the page.
-            config: Configuration with brand list.
 
         Returns:
             Finding if brand mismatch is detected.
         """
-        brand, count, prominent = self._foreign_brand(soup, hostname, config)
+        brand, count, prominent = named
         if not brand:
             return None
         return Finding(
@@ -503,19 +572,13 @@ class PageContentAnalyzer(VisitAnalyzer):
     def _brand_address(self, brand: str, hostname: str, config: dict[str, Any]) -> str:
         """Say how the address uses the brand's name: "copy", "part" or ""."""
         domain = tldextract.extract(hostname).domain
-        # Every page on github.io has "github" in its address. Only the rest counts.
-        for host in config.get("free_hosts", []) or []:
-            if hostname.endswith("." + host):
-                hostname, domain = hostname.removesuffix("." + host), ""
-        for brand_fqdn in config.get("brands", []):
-            key, names = brand_names(brand_fqdn, config)
-            if names[0] != brand:
-                continue
-            if unmask(domain) == unmask(key):
-                return "copy"
-            if len(key) >= 5 and unmask(key) in unmask(hostname.replace("-", "")):
-                return "part"
-        return ""
+        if not on_free_host(hostname, config) and any(
+            unmask(domain) == unmask(key) for key, names in (
+                brand_names(fqdn, config) for fqdn in config.get("brands", [])
+            ) if names[0] == brand
+        ):
+            return "copy"
+        return "part" if uses_name(hostname, brand, config) else ""
 
     def _brand_leads_title(
         self, soup: BeautifulSoup, brand: str, config: dict[str, Any]
@@ -524,7 +587,7 @@ class PageContentAnalyzer(VisitAnalyzer):
 
         "Netflix - Sign in" does, "How we use GitHub" doesn't.
         """
-        start = " ".join(plain(soup.title.get_text() if soup.title else "").split()[:4])
+        start = " ".join(plain(soup.title.get_text() if soup.title else "", self.known).split()[:4])
         for brand_fqdn in config.get("brands", []):
             key, names = brand_names(brand_fqdn, config)
             if names[0] == brand:
@@ -532,25 +595,26 @@ class PageContentAnalyzer(VisitAnalyzer):
                 return re.match(rf"(?:the )?(?:official )?(?:{words})(?![a-z])", start) is not None
         return False
 
-    @staticmethod
-    def _disguised_password(soup: BeautifulSoup) -> str:
+    def _disguised_password(self, soup: BeautifulSoup) -> str:
         """Return the label of a normal text field that asks for a password, or "".
 
         Site builders have no password field in their forms, so phishing pages
         made there use a text field, often with a misspelled label.
         """
-        labels = {tag.get("for"): tag.get_text(" ") for tag in soup.find_all("label")}
-        for field in soup.find_all("input"):
-            if not _TEXT_INPUT.match(field.get("type") or ""):
-                continue
+        labels = field_labels(soup)
+        outer_labels: dict[int, str] = {}
+        fields = [f for f in soup.find_all("input") if _TEXT_INPUT.match(f.get("type") or "")]
+        for field in fields[:_MAX_FIELDS]:
             outer = field.find_parent("label")
+            if outer and id(outer) not in outer_labels:
+                outer_labels[id(outer)] = outer.get_text(" ")[:1000]
             for label in (
                 labels.get(field.get("id")) if field.get("id") else None,
-                outer.get_text(" ") if outer else None,
+                outer_labels[id(outer)] if outer else None,
                 field.get("placeholder"),
                 field.get("aria-label"),
             ):
-                words = re.findall(r"[^\W_]+", (label or "").lower())
+                words = re.findall(r"[^\W_]+", unmix(label or "", self.known).lower())
                 rest = [w for w in words if plain(w) not in _PASSWORD_LABEL_WORDS]
                 if len(rest) != 1:
                     continue
@@ -573,7 +637,7 @@ class PageContentAnalyzer(VisitAnalyzer):
             return "", 0, False
 
         def clean(text: str) -> str:
-            return _EVERYDAY_MENTIONS.sub(" ", " ".join(plain(text).split()))
+            return _EVERYDAY_MENTIONS.sub(" ", " ".join(plain(text, self.known).split()))
 
         text = clean(soup.get_text(separator=" "))
         heads = [soup.title.get_text()] if soup.title else []
@@ -587,7 +651,13 @@ class PageContentAnalyzer(VisitAnalyzer):
             word = re.compile(rf"(?<![a-z0-9])(?:{words})(?![a-z])")
             count = len(word.findall(text))
             if word.search(head):
-                return names[0], count, True
+                # The rest of the page has to name a brand such as Apple too, if the title
+                # only says "Apple Orchard Farm" on appleorchardfarm.com.
+                everyday = names[0] in (config.get("everyday_names") or [])
+                others = head if everyday else f"{head}\n{text}"
+                if word.search(without_own_name(others, hostname, names[0], config)):
+                    return names[0], count, True
+                continue
             if count >= 3 and not mentioned[0]:
                 mentioned = (names[0], count, False)
         return mentioned
@@ -669,7 +739,7 @@ class PageContentAnalyzer(VisitAnalyzer):
     ) -> str:
         """Return the other domain that a form sends to, or "" if there is none."""
         site = tldextract.extract(hostname).registered_domain or hostname
-        for form in soup.find_all("form"):
+        for form in outermost(soup, "form"):
             if password_only and form.find("input", {"type": _PASSWORD}) is None:
                 continue
             action = (form.get("action") or "").strip()

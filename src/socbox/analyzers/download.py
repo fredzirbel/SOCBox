@@ -14,7 +14,7 @@ import tldextract
 from Levenshtein import distance as levenshtein_distance
 
 from socbox.analyzers.base import VisitAnalyzer
-from socbox.brands import brand_names, owned_by_brand
+from socbox.brands import brand_names, owned_by_brand, uses_name
 from socbox.config import get_api_key
 from socbox.feeds.urlhaus import UrlhausFeed
 from socbox.feeds.virustotal import scanned_engine_total
@@ -169,7 +169,7 @@ class DownloadAnalyzer(VisitAnalyzer):
         Returns:
             Finding if a path segment is a typosquat of a known brand.
         """
-        segments = [s.lower() for s in path.strip("/").split("/") if len(s) >= 4]
+        segments = [s.lower() for s in path[:2000].strip("/").split("/") if len(s) >= 4]
 
         for segment in segments:
             for brand_fqdn in brands:
@@ -370,5 +370,5 @@ def _lure_link(look: Look, own_hosts: set[str], config: dict[str, Any]) -> str:
 
 
 def _names_brand(host: str, config: dict[str, Any]) -> bool:
-    keys = (brand_names(brand, config)[0] for brand in config.get("brands", []))
-    return any(len(key) >= 5 and key in host for key in keys)
+    names = (brand_names(brand, config)[1][0] for brand in config.get("brands", []))
+    return any(uses_name(host, name, config) for name in names)

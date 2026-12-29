@@ -10,6 +10,7 @@ import io
 import itertools
 import logging
 import re
+import time
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -22,11 +23,13 @@ logger = logging.getLogger(__name__)
 
 _MAX_READ = 30 * 1024 * 1024  # of one file
 _MAX_MEMBER = 10 * 1024 * 1024  # of a file in an archive
-_MAX_MEMBERS = 30  # files of an archive that are looked into. The names of all are read.
+_MAX_PARTS = 30  # of an Office document
 _MAX_DIRECTORY = 2 * 1024 * 1024  # the list of names in a ZIP
 _MAX_NAMES = 100
 _MAX_LINKS = 50
 _MAX_STREAMS = 500
+_MAX_PDF_LINKS = 10_000
+_MAX_MARKS = 1_000_000  # places in a file that could hold a link or a name. More is junk.
 _MAX_STREAM = 2 * 1024 * 1024
 _MAX_UNPACKED = 20 * 1024 * 1024  # of all streams of a PDF
 
@@ -94,6 +97,30 @@ _REMOTE_PATH = re.compile(
 
 
 @dataclass
+class _Budget:
+    """What a look into one file may cost. The archives in it share it, on all levels."""
+
+    size: int = 50 * 1024 * 1024  # unpacked
+    members: int = 100  # that are looked into. The names of all are read.
+    until: float = field(default_factory=lambda: time.monotonic() + 20)
+
+    def unpack(self, archive: zipfile.ZipFile, member: zipfile.ZipInfo, limit: int) -> bytes | None:
+        """Return the start of a file in an archive, or None if it can't be read or is too much."""
+        if (
+            self.members < 1 or self.size < 1 or time.monotonic() > self.until
+            or member.flag_bits & 1
+            # Python limits the output of these two only
+            or member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+        ):
+            return None
+        self.members -= 1
+        with archive.open(member) as packed:
+            data = packed.read(min(limit, self.size))
+        self.size -= len(data)
+        return data
+
+
+@dataclass
 class Look:
     """What a file turned out to be."""
 
@@ -139,7 +166,9 @@ def disguise(name: str) -> str:
     return ""
 
 
-def look_into(file: BinaryIO, name: str, depth: int = 0) -> Look:
+def look_into(
+    file: BinaryIO, name: str, depth: int = 0, budget: _Budget | None = None,
+) -> Look:
     """Read *file*, which the site calls *name*. It never raises."""
     ending = suffix(name)
     look = Look(kind=RUNNABLE.get(ending, "file"))
@@ -148,14 +177,16 @@ def look_into(file: BinaryIO, name: str, depth: int = 0) -> Look:
         look.trap = disguise(name)
     try:
         file.seek(0)
-        _read(file, name, ending, look, depth)
+        _read(file, name, ending, look, depth, budget or _Budget())
     except Exception as exc:  # hostile files break parsers in every possible way
         logger.debug("Could not read %r: %s", name, exc)
         look.harmless = False
     return look
 
 
-def _read(file: BinaryIO, name: str, ending: str, look: Look, depth: int) -> None:
+def _read(
+    file: BinaryIO, name: str, ending: str, look: Look, depth: int, budget: _Budget,
+) -> None:
     start = file.read(4096)
     file.seek(0)
     if start.startswith(b"MZ"):
@@ -164,11 +195,11 @@ def _read(file: BinaryIO, name: str, ending: str, look: Look, depth: int) -> Non
         if ending in _DOCUMENTS:
             look.trap = f"{name}, a program that is named like a document"
     elif start.startswith(b"PK\x03\x04") and ending not in _PROGRAMS:
-        _read_zip(file, name, ending, look, depth)
+        _read_zip(file, name, ending, look, depth, budget)
     elif b"%PDF-" in start[:1024]:
         look.kind = "PDF"
-        _read_pdf(file.read(_MAX_READ), look)
-        look.harmless = not look.danger and not look.locked and file.read(1) == b""
+        whole = _read_pdf(file.read(_MAX_READ), look) and file.read(1) == b""
+        look.harmless = whole and not look.danger and not look.locked
     elif start.startswith(b"L\x00\x00\x00\x01\x14\x02\x00"):
         _read_shortcut(file.read(1024 * 1024), name, look)
     elif ending == ".url":
@@ -196,7 +227,9 @@ def _read(file: BinaryIO, name: str, ending: str, look: Look, depth: int) -> Non
         look.harmless = not start.lstrip().startswith((b"<", b"#!"))
 
 
-def _read_zip(file: BinaryIO, name: str, ending: str, look: Look, depth: int) -> None:
+def _read_zip(
+    file: BinaryIO, name: str, ending: str, look: Look, depth: int, budget: _Budget,
+) -> None:
     office = ending in _ZIPPED_OFFICE
     look.kind = "Office document" if office else "archive"
     try:
@@ -213,36 +246,33 @@ def _read_zip(file: BinaryIO, name: str, ending: str, look: Look, depth: int) ->
         if office or any(n in ("word/document.xml", "xl/workbook.xml", "ppt/presentation.xml")
                          for n in names):
             look.kind = "Office document"
-            _read_office(archive, members, name, look)
+            _read_office(archive, members, name, look, budget)
             return
         look.names = names[:_MAX_NAMES]
         look.locked = any(m.flag_bits & 1 for m in members)
         look.source = any(_SOURCE.search(n) for n in names)
         safe = 0
         # The dangerous names come first, so that padding can't push them out.
-        members.sort(key=lambda m: suffix(m.filename) not in RUNNABLE)
-        for number, member in enumerate(members):
+        members.sort(key=lambda m: (suffix(m.filename) not in RUNNABLE,
+                                    suffix(m.filename) not in _ARCHIVES))
+        for member in members:
             inner = member.filename[:255]
             kind = RUNNABLE.get(suffix(inner), "")
             ordinary = look.source and suffix(inner) in (".js", ".sh")
             if kind and not ordinary:
                 look.danger = look.danger or f"the {kind} {inner}"
                 look.trap = look.trap or disguise(inner)
-            if number >= _MAX_MEMBERS or depth >= 2 or member.flag_bits & 1 or (
-                # Python limits the output of these two only
-                member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-            ):
+            data = budget.unpack(archive, member, _MAX_MEMBER) if depth < 2 else None
+            if data is None:
                 continue
-            with archive.open(member) as packed:
-                data = packed.read(_MAX_MEMBER)
-            inside = look_into(io.BytesIO(data), inner, depth + 1)
+            inside = look_into(io.BytesIO(data), inner, depth + 1, budget)
             look.links += inside.links[:_MAX_LINKS - len(look.links)]
             look.names += [f"{inner} > {n}" for n in inside.names][:_MAX_NAMES - len(look.names)]
             look.locked = look.locked or inside.locked
             if not ordinary:
                 look.danger = look.danger or inside.danger
                 look.trap = look.trap or inside.trap
-            safe += inside.harmless and len(data) < _MAX_MEMBER
+            safe += inside.harmless and len(data) == member.file_size
         look.harmless = bool(members) and safe == len(members)
 
 
@@ -273,14 +303,12 @@ def _read_broken_zip(data: bytes, look: Look) -> None:
 
 def _read_office(
     archive: zipfile.ZipFile, members: list[zipfile.ZipInfo], name: str, look: Look,
+    budget: _Budget,
 ) -> None:
     if any(m.filename.lower().endswith("vbaproject.bin") for m in members):
         look.danger = f"macros in {name}"
-    rels = [m for m in members if m.filename.endswith(".rels") and not m.flag_bits & 1
-            and m.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)]
-    for member in rels[:_MAX_MEMBERS]:
-        with archive.open(member) as packed:
-            text = packed.read(_MAX_STREAM).decode("utf-8", "replace")
+    for member in [m for m in members if m.filename.endswith(".rels")][:_MAX_PARTS]:
+        text = (budget.unpack(archive, member, _MAX_STREAM) or b"").decode("utf-8", "replace")
         for tag in re.findall(r"<Relationship\s[^<>]{1,4000}", text)[:_MAX_NAMES]:
             target = re.search(r'\bTarget="([^"]{1,2000})"', tag)
             if not target or 'TargetMode="External"' not in tag:
@@ -297,9 +325,11 @@ _PDF_LINK = re.compile(rb"/URI\s{0,20}(?:\(((?:[^()\\]|\\.){1,2000})\)|<([0-9A-F
 _PDF_NAME = re.compile(rb"/U?F\s{0,20}\(((?:[^()\\]|\\.){1,255})\)", re.DOTALL)
 
 
-def _read_pdf(data: bytes, look: Look) -> None:
+def _read_pdf(data: bytes, look: Look) -> bool:
+    """Read the links and actions of a PDF. Return False if some part is only junk."""
     look.locked = b"/Encrypt" in data
     parts, unpacked, position = [data], 0, 0
+    marks, whole = 0, True
     for _ in range(_MAX_STREAMS):
         position = data.find(b"stream", position)
         if position < 0 or unpacked > _MAX_UNPACKED:
@@ -322,17 +352,23 @@ def _read_pdf(data: bytes, look: Look) -> None:
             continue
     for part in parts:
         look.pages += len(re.findall(rb"/Type\s{0,5}/Page(?![a-zA-Z])", part))
-        for text, code in _PDF_LINK.findall(part):
+        if re.search(rb"/S\s{0,5}/Launch(?![a-zA-Z])", part):
+            look.danger = "an action that starts a program"
+        marks += sum(part.count(mark) for mark in (b"/URI", b"/F", b"/UF"))
+        if marks > _MAX_MARKS:
+            whole = False
+            continue
+        for match in itertools.islice(_PDF_LINK.finditer(part), _MAX_PDF_LINKS):
+            text, code = match[1] or b"", match[2]
             if code:
                 digits = re.sub(rb"\s", b"", code)
                 text = bytes.fromhex(digits[:len(digits) // 2 * 2].decode())
             _add_link(look, re.sub(rb"\\(.)", rb"\1", text, flags=re.DOTALL).decode("latin-1"))
-        if re.search(rb"/S\s{0,5}/Launch(?![a-zA-Z])", part):
-            look.danger = "an action that starts a program"
-        for file_name in _PDF_NAME.findall(part)[:_MAX_NAMES]:
-            attached = file_name.decode("latin-1")
+        for match in itertools.islice(_PDF_NAME.finditer(part), _MAX_NAMES):
+            attached = match[1].decode("latin-1")
             if suffix(attached) in RUNNABLE:
                 look.danger = look.danger or f"the attached {RUNNABLE[suffix(attached)]} {attached}"
+    return whole
 
 
 def _read_shortcut(data: bytes, name: str, look: Look) -> None:
@@ -343,13 +379,27 @@ def _read_shortcut(data: bytes, name: str, look: Look) -> None:
                  data[1:].decode("utf-16-le", "replace")):
         words = " ".join(re.findall(r"[\x20-\x7e]{4,2000}", text))
         # The path of the program and its arguments are two texts.
-        if runs_command(words) or hides(words) or re.search(
-            r"(?:powershell|mshta|wscript|cscript|rundll32|cmd)\.exe.{0,2000}?"
-            r"(?:https?://|\\\\[\w.-]+\\|-enc|/c )", words, re.IGNORECASE,
-        ):
+        if runs_command(words) or hides(words) or _starts_program(words):
             look.trap = look.trap or f"{name}, a shortcut that starts a command"
         for link in re.findall(r"https?://[^\s\"'<>|]{4,500}", words)[:_MAX_LINKS]:
             _add_link(look, link)
+
+
+_STARTS = re.compile(
+    r"(powershell|mshta|wscript|cscript|rundll32|cmd)\.exe"
+    r"|https?://|\\\\[\w.-]{1,200}\\|-enc|/c ", re.IGNORECASE,
+)
+
+
+def _starts_program(words: str) -> bool:
+    """Does an address or a command follow soon after the name of a program that runs it?"""
+    program = -5000
+    for match in _STARTS.finditer(words):
+        if match[1]:
+            program = match.end()
+        elif match.start() - program <= 2000:
+            return True
+    return False
 
 
 def _read_url_file(data: bytes, name: str, look: Look) -> None:
@@ -364,14 +414,26 @@ def _read_url_file(data: bytes, name: str, look: Look) -> None:
             look.trap = look.trap or f"{name}, a shortcut to a file on another computer"
 
 
+# ".hta" and the like in UTF-16
+_NOTEBOOK_FILE = re.compile(
+    rb"\.\0(?:%b)(?![a-z0-9])" % b"|".join(
+        re.escape(ending[1:].encode("utf-16-le")) for ending in sorted(RUNNABLE)
+    ), re.IGNORECASE,
+)
+
+
 def _read_notebook(data: bytes, look: Look) -> None:
     look.danger = ""
-    for text in (data.decode("utf-16-le", "replace"), data[1:].decode("utf-16-le", "replace")):
-        for name in re.findall(r"[\w -]{1,80}\.[a-z0-9]{2,4}(?![a-z0-9])", text[:_MAX_MEMBER],
-                               re.IGNORECASE | re.ASCII):
-            if suffix(name) in RUNNABLE and len(look.names) < _MAX_NAMES:
-                look.names.append(name)
-                look.danger = look.danger or f"the attached {RUNNABLE[suffix(name)]} {name}"
+    if data.count(b".\0") > _MAX_MARKS:
+        return
+    for end in itertools.islice(_NOTEBOOK_FILE.finditer(data), 1000):
+        before = data[max(0, end.start() - 160):end.start()]
+        text = before[len(before) % 2:].decode("utf-16-le", "replace")
+        stem = re.search(r"[\w -]{1,80}\Z", text, re.ASCII)
+        if stem and len(look.names) < _MAX_NAMES:
+            name = stem[0] + end[0].decode("utf-16-le")
+            look.names.append(name)
+            look.danger = look.danger or f"the attached {RUNNABLE[suffix(name)]} {name}"
 
 
 def _read_image(data: bytes, look: Look) -> None:
@@ -397,7 +459,7 @@ def _read_web_file(text: str, name: str, ending: str, look: Look) -> None:
         r"\batob\b|fromCharCode|charCodeAt|Uint8Array", text,
     ):
         look.danger = f"a script in {name} that builds another file"
-    elif re.search(r"<input[^>]{0,500}type\s*=\s*[\"']?password", text, re.IGNORECASE):
+    elif re.search(r"<input[^<>]{0,500}type\s*=\s*[\"']?password", text, re.IGNORECASE):
         look.danger = f"a password form in {name}"
     elif ending == ".svg" and script:
         look.danger = f"a script in the picture {name}"

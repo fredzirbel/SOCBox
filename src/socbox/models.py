@@ -112,7 +112,8 @@ class PageFacts:
 
     problem: str = ""  # why the page can't be judged, "" if it can
     host: str = ""
-    text: str = ""
+    text: str = ""  # of a long page only what a visitor sees
+    links: list[str] = field(default_factory=list)  # of all <a> tags, as they stand there
     scripts: list[str] = field(default_factory=list)
     brand: str = ""  # known brand that the page names on a domain that isn't the brand's
     # "copy": the domain is the brand's name or a lookalike. "part": the host contains the name.
