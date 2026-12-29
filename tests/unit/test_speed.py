@@ -16,7 +16,10 @@ from socbox.models import PageFacts
 from socbox.visit import Screen, Visit
 
 MEGABYTE = 1024 * 1024
-LIMIT = 2.0  # seconds. Each takes far less than one, but a build server can be slow.
+# Seconds of computing. The slowest case takes about 1.3 on a normal machine, all of it in
+# Python's HTML parser, and twice that on a build server. A pattern that grows with the square
+# of its input takes far longer.
+LIMIT = 4.0
 
 
 def _fill(part: str, size: int) -> str:
@@ -37,11 +40,11 @@ def test_pages(text, code) -> None:
         asks_password=True,
     )
     visit = Visit(url, [Screen("", url, "", _fill(code, MEGABYTE))], clipboard=["iex a"])
-    started = time.monotonic()
+    started = time.process_time()
     for detector in (aitm, oauth, phishing, malware):
         detector.detect(visit, [page], config)
     classify(page_text=page.text, scripts=page.scripts)
-    assert time.monotonic() - started < LIMIT
+    assert time.process_time() - started < LIMIT
 
 
 @pytest.mark.parametrize("name, start, part, size", [
@@ -53,9 +56,9 @@ def test_pages(text, code) -> None:
 ])
 def test_files(name, start, part, size) -> None:
     data = start + _fill(part, size * MEGABYTE).encode("latin-1")
-    started = time.monotonic()
+    started = time.process_time()
     look_into(io.BytesIO(data), name)
-    assert time.monotonic() - started < LIMIT
+    assert time.process_time() - started < LIMIT
 
 
 @pytest.mark.parametrize("part", [
@@ -63,7 +66,7 @@ def test_files(name, start, part, size) -> None:
     "https://aka.ms/1 ", "=3D=\n", "hxxp[:]",
 ])
 def test_alerts(part) -> None:
-    started = time.monotonic()
+    started = time.process_time()
     read_alert("https://site-demo.com/" + _fill(part, 200_000))
     read_alert(_fill(part, 200_000))
-    assert time.monotonic() - started < 2 * LIMIT
+    assert time.process_time() - started < 2 * LIMIT
