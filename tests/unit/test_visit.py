@@ -28,6 +28,8 @@ PAGES = {
         <a href="/done?3">View and unsubscribe</a>
         <form action="/done"><p>Join our newsletter</p><input type="email" name="e">
         <button>Continue</button></form>""",
+    "/filled": """<title>Portal</title><input type="email">
+        <script>document.querySelector('input').value = 'jo@corp.test'</script>""",
     "/busy": "<title>Busy</title><script>while (true) {}</script>",
     "/frame": "<title>Outside</title><iframe src='/login' width=400 height=300></iframe>",
 }
@@ -205,3 +207,8 @@ def test_finds_who_got_the_password(body):
     ])
     config = {"interaction": {"password": "Harbor-Lamp+4471"}}
     assert password_receivers(visit, config) == ["thief.test"]
+
+
+def test_a_field_that_a_script_filled_in_shows_in_the_html(site, config, chrome) -> None:
+    visit = open_link(site[0] + "/filled", config, chrome)
+    assert "jo@corp.test" in visit.screens[0].html.split("</script>")[0].split("<script>")[0]

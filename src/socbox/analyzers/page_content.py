@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from difflib import SequenceMatcher
 from pathlib import PurePosixPath
@@ -9,10 +10,10 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 import tldextract
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from socbox.analyzers.base import VisitAnalyzer
-from socbox.brands import brand_names, owned_by_brand, plain, unmask
+from socbox.brands import brand_names, on_free_host, owned_by_brand, plain, unmask
 from socbox.browser import GATE_TEXT_LENGTH
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding, PageFacts
 from socbox.visit import Screen, Visit
@@ -39,7 +40,64 @@ _PASSWORD_LABEL_WORDS = frozenset({
 })
 _TEXT_INPUT = re.compile(r"^\s*(?:text|email|tel|search)?\s*$", re.IGNORECASE)
 
+_ACCOUNT_FIELD = re.compile(r"e-?mail|user|login|account|phone|identifier", re.IGNORECASE)
+
+# What the title of any sign-in page may say. Another word there is probably a name.
+_SIGN_IN_WORDS = frozenset(
+    "sign signin in into log login logon on to your you my the a an and or of for with by us is at "
+    "account accounts access secure security online portal page web site website app home official "
+    "welcome back please continue enter verify verification identity password passwords email mail "
+    "webmail mailbox user username id sso single service services center support help office "
+    "document documents file files pdf shared share view viewer open review download invoice "
+    "message messages voicemail voice new cloud storage loading redirecting admin customer "
+    "customers client clients member members employee employees "
+    "logo banner organization organisation company brand image img icon inc com "
+    "anmelden anmeldung konto ihr ihrem bei willkommen connexion connectez vous votre compte se "
+    "connecter iniciar sesion su cuenta acceso acceder entrar conta accedi accesso aanmelden "
+    "inloggen log-in e".split()
+)
+# Longer than this, the text is a website with a login on it, not a sign-in page.
+_SIGN_IN_TEXT_LENGTH = 1500
+
+# Parts of the live sign-in pages. The names belong to these pages alone, so two of
+# them mean that the page is a copy, or the real one passed on by somebody else.
+_MICROSOFT_FIELDS = ("i0116", "i0118", "idSIButton9", "loginfmt")
+_MICROSOFT_SETTINGS = ("urlPost", "sFT", "sCtx", "sFTName", "urlGetCredentialType", "apiCanary")
+_GOOGLE_FIELDS = ("identifierId", "hiddenPassword", "identifierNext", "passwordNext")
+_GOOGLE_SCRIPT = "boq-identity"
+_OKTA_CODE = re.compile(
+    r"okta-sign-?in(?:-widget)?[^\s\"']{0,40}\.js|\boktaData\b|new OktaSignIn\(",
+)
+
+# Links to the real sign-in services that a lure page sends its visitor to
+_IDENTITY_LINK = re.compile(
+    r"(?<![\w.-])(?:login\.microsoftonline\.com/|login\.microsoft\.com/|login\.live\.com/"
+    r"|accounts\.google\.com/|(?:www\.)?microsoft\.com/(?:devicelogin|link)\b|aka\.ms/devicelogin"
+    r"|(?:www\.)?google\.com/device\b|github\.com/login/device)[^\s\"'<>\\`]{0,2000}",
+    re.IGNORECASE,
+)
+# A page around a code. An article with an example code is longer.
+_SHORT_TEXT_LENGTH = 2000
+_USER_CODE = re.compile(r"[A-Z0-9]{8,9}|[A-Z0-9]{4}[- ][A-Z0-9]{4}")
+_EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}")
+# An address in a script that lets a page write straight into somebody's chat
+_CHAT_BOT = re.compile(
+    r"(api\.telegram\.org)/bot|(discord(?:app)?\.com)/api/webhooks|(hooks\.slack\.com)/", re.I,
+)
+
 _CAPTCHA_MARKERS = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha")
+
+
+def is_user_code(text: str) -> bool:
+    """Is this a one-time code such as FJ7K2QWXN or WDJB-MJHT, and no word like DOWNLOAD?"""
+    return _USER_CODE.fullmatch(text) is not None and not text.isdigit() and (
+        any(c.isdigit() for c in text) or not re.search("[AEIOUY]", text)
+    )
+
+
+def _other_words(text: str) -> list[str]:
+    """Return the words that a plain sign-in page would not use. They are likely a name."""
+    return [w for w in re.findall(r"[^\W\d_]{2,}", text) if w not in _SIGN_IN_WORDS]
 
 
 class PageContentAnalyzer(VisitAnalyzer):
@@ -104,11 +162,12 @@ class PageContentAnalyzer(VisitAnalyzer):
         if not facts.asks_password:
             facts.disguised_password = self._disguised_password(soup)
             facts.asks_password = bool(facts.disguised_password)
-        facts.free_host = any(
-            hostname.endswith("." + host) for host in config.get("free_hosts", []) or []
-        )
+        facts.free_host = on_free_host(hostname, config)
         facts.form_target = self._foreign_form_target(soup, hostname, password_only=True)
         facts.program_link = self._program_link(soup)
+        if not owned_by_brand(hostname, config):
+            self._read_sign_in(soup, facts, config)
+        self._read_identity_links(soup, screen.html, facts)
         facts.problem = self._page_problem(soup, facts, screen, visit)
 
         facts.findings = [finding for finding in (
@@ -121,6 +180,173 @@ class PageContentAnalyzer(VisitAnalyzer):
             self._detect_data_exfil_indicators(soup),
         ) if finding is not None]
         return facts
+
+    def _read_sign_in(
+        self, soup: BeautifulSoup, facts: PageFacts, config: dict[str, Any],
+    ) -> None:
+        """Note what kind of sign-in page this is, and whose."""
+        fields = [
+            i for i in soup.find_all("input")
+            if (i.get("type") or "text").strip().lower() in ("email", "text", "tel")
+        ]
+        facts.asks_account = any(
+            i.get("type", "").strip().lower() == "email" or _ACCOUNT_FIELD.search(
+                " ".join(str(i.get(a) or "") for a in ("name", "id", "autocomplete", "placeholder"))
+            ) for i in fields
+        )
+        typed = str(config.get("interaction", {}).get("email", "")).lower()
+        filled = (_EMAIL.fullmatch((i.get("value") or "").strip()[:200]) for i in fields)
+        facts.prefilled = next((m.group() for m in filled if m and m.group().lower() != typed), "")
+        self._read_sign_in_code(soup, facts)
+        if not (facts.asks_password or facts.asks_account):
+            return
+        facts.organization = self._organization(soup, facts.host)
+        if facts.brand:
+            facts.own_sign_in = self._is_own_sign_in(soup, facts, config)
+        if not facts.asks_password:
+            return
+        described = any(
+            i.get(a) for i in [*fields, *soup.find_all("input", {"type": _PASSWORD})]
+            for a in ("placeholder", "aria-label", "title")
+        )
+        body = soup.body.get_text(" ", strip=True) if soup.body else facts.text
+        facts.only_picture = len(body) < 10 and not described and (
+            soup.find("img") is not None or bool(soup.find(style=re.compile(r"url\(")))
+            or any("url(" in style.get_text() for style in soup.find_all("style"))
+        )
+        # A contact form may well write to a chat. A page that is only a login has no such excuse.
+        if soup.find("textarea") is None and len(soup.find_all("form")) < 2:
+            bot = _CHAT_BOT.search("\n".join(facts.scripts))
+            facts.chat_bot = next(filter(None, bot.groups()), "") if bot else ""
+
+    @staticmethod
+    def _read_sign_in_code(soup: BeautifulSoup, facts: PageFacts) -> None:
+        """Recognise the program code of the big sign-in pages."""
+        scripts = "\n".join(facts.scripts)
+        tags = soup.find_all(["input", "button", "div"])
+        named = {tag.get(name) for tag in tags for name in ("id", "name")}
+        start = scripts.find("$Config")
+        settings = scripts[start:start + 50000] if start >= 0 else ""
+        known = [n for n in _MICROSOFT_SETTINGS if f'"{n}"' in settings or f"{n}:" in settings]
+        if (
+            len(known) > 2 or len(named.intersection(_MICROSOFT_FIELDS)) > 1
+        ):
+            facts.sign_in_code = "Microsoft"
+            addresses = re.findall(
+                r"\"url\w{1,40}\"\s{0,3}:\s{0,3}\"https?:(?:\\?/){2}([\w.-]{1,253})", settings,
+            )
+            facts.code_rewritten = facts.host in addresses
+        elif len(named.intersection(_GOOGLE_FIELDS)) > 1 or (
+            _GOOGLE_SCRIPT in scripts and "identifierId" in named
+        ):
+            facts.sign_in_code = "Google"
+        elif _OKTA_CODE.search(scripts) and (
+            soup.find(id=re.compile(r"^(?:okta-(?:sign-in|login)|signin-container)")) is not None
+        ):
+            facts.sign_in_code = "Okta"
+
+    @staticmethod
+    def _logos(soup: BeautifulSoup) -> list[str]:
+        """Return the names of the first pictures, without "Sign in with" buttons and the footer."""
+        names: list[str] = []
+        for tag in soup.find_all(["img", "svg"]):
+            name = tag.get("alt") or tag.get("aria-label") or tag.get("title") or ""
+            if not name.strip():
+                continue
+            link = tag.find_parent("a")
+            if tag.find_parent(["button", "footer"]) or tag.find_parent(role="button") or (
+                # A logo links to the start page.
+                isinstance(link, Tag) and (link.get("href") or "/").strip() not in ("/", "#", "./")
+                and re.search(r"auth|sso|login|signin|connect|saml", link.get("href") or "", re.I)
+            ):
+                continue
+            names.append(name[:200])
+            if len(names) == 3:
+                break
+        return names
+
+    @staticmethod
+    def _headings(soup: BeautifulSoup) -> list[str]:
+        tags = soup.find_all(["h1", "h2"])[:5] + soup.find_all(role="heading")[:3]
+        return [tag.get_text(" ")[:500] for tag in tags]
+
+    def _is_own_sign_in(
+        self, soup: BeautifulSoup, facts: PageFacts, config: dict[str, Any],
+    ) -> bool:
+        """Does the page look like the brand's own sign-in page?
+
+        It shows the brand's logo, says little else, and names nobody else in its
+        title, logo or main heading. A partner's or customer's login page names itself.
+        """
+        if len(facts.text) > _SIGN_IN_TEXT_LENGTH:
+            return False
+        written = next(
+            names for fqdn in config.get("brands", [])
+            if (names := brand_names(fqdn, config)[1])[0] == facts.brand
+        )
+        own_servers = config.get("self_hosted", []) or []
+        words = "|".join(re.escape(plain(name)) for name in written if name not in own_servers)
+        if not words:
+            return False
+        name = re.compile(rf"(?<![a-z0-9])(?:{words})(?![a-z0-9])")
+        # "Sign in with Microsoft" is a button on other people's sites.
+        text = " ".join(plain(facts.text).split())
+        if any(name.search(m.group()) for m in _EVERYDAY_MENTIONS.finditer(text)):
+            return False
+        logos = [plain(logo) for logo in self._logos(soup)]
+        if not any(name.search(logo) for logo in logos):
+            return False
+        # A company that runs the site puts its name somewhere on it.
+        site = tldextract.extract(facts.host).domain.replace("-", "")
+        if len(site) >= 4 and site in re.sub(r"[\W_]", "", text):
+            return False
+        title = plain(soup.title.get_text()[:300]) if soup.title else ""
+        heading = [plain(text) for text in self._headings(soup)[:1]]
+        return not any(_other_words(name.sub(" ", text)) for text in [title, *heading, *logos])
+
+    def _organization(self, soup: BeautifulSoup, hostname: str) -> str:
+        """Return whose sign-in page this claims to be, if the address says nothing of it."""
+        title = soup.title.get_text()[:300] if soup.title else ""
+        parts = re.split(r"\s[-|\u2013\u2014:\u00b7]\s", title)
+        host = plain(hostname).replace("-", "")
+        for text in [*self._logos(soup)[:1], *parts]:
+            words = _other_words(plain(text))
+            if not words or len(words) > 5:
+                continue
+            initials = "".join(w[0] for w in words)
+            site = tldextract.extract(hostname).domain.replace("-", "")
+            if (
+                any(len(w) > 2 and w in host for w in words) or site in "".join(words)
+                or (len(initials) > 1 and initials in host)
+            ):
+                return ""
+            return " ".join(text.split())[:80]
+        return ""
+
+    @staticmethod
+    def _read_identity_links(soup: BeautifulSoup, source: str, facts: PageFacts) -> None:
+        """Note links to real sign-in services, and a code to type in there."""
+        source = html.unescape(source).replace("\\/", "/")
+        links = (m.group() for m in _IDENTITY_LINK.finditer(source))
+        facts.identity_links = [f"https://{link}" for link in list(dict.fromkeys(links))[:20]]
+        if len(facts.text) > _SHORT_TEXT_LENGTH:
+            return
+        letters = ""
+        for text in soup.find_all(string=True):
+            word = text.strip()
+            if not word or type(text) is not NavigableString or text.find_parent(
+                ["pre", "code", "title"],
+            ):
+                continue
+            letters = letters + word if len(word) == 1 else ""  # one box for each letter
+            for code in (word, letters):
+                if is_user_code(code):
+                    facts.user_code = code
+                    return
+        for field in soup.find_all("input", readonly=True):
+            if is_user_code((field.get("value") or "").strip()):
+                facts.user_code = field["value"].strip()
+                return
 
     @staticmethod
     def _detect_security_block(status_code: int, body_text: str) -> Finding | None:
@@ -365,8 +591,7 @@ class PageContentAnalyzer(VisitAnalyzer):
 
         text = clean(soup.get_text(separator=" "))
         heads = [soup.title.get_text()] if soup.title else []
-        heads += [tag.get_text(" ") for tag in soup.find_all(["h1", "h2"])[:5]]
-        heads += [tag.get("alt") or "" for tag in soup.find_all("img", alt=True)[:3]]
+        heads += [*self._headings(soup), *self._logos(soup)]
         head = " \n ".join(clean(part) for part in heads)
 
         mentioned = ("", 0, False)

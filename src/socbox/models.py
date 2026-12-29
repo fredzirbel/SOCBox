@@ -110,6 +110,17 @@ class PageFacts:
     disguised_password: str = ""  # label of a normal text field that asks for a password
     free_host: bool = False  # anybody can publish on this host within minutes
     form_target: str = ""  # other domain that a password form sends to
+    own_sign_in: bool = False  # it looks like that brand's own sign-in page: logo, no other name
+    asks_account: bool = False  # a visible field for an email address or a user name
+    # "Microsoft", "Google" or "Okta": the page runs on the code of their sign-in page
+    sign_in_code: str = ""
+    code_rewritten: bool = False  # that code has this host where the brand's own host was
+    organization: str = ""  # name in the title or logo that the address doesn't contain
+    prefilled: str = ""  # email address that the page filled in by itself
+    only_picture: bool = False  # it asks for a password, but nothing on it is text
+    chat_bot: str = ""  # chat service that a sign-in page's script sends to
+    identity_links: list[str] = field(default_factory=list)  # to sign-in and device code pages
+    user_code: str = ""  # one-time code that stands on its own, as for a device sign-in
     program_link: str = ""  # name of a program that the page offers for download
     blocked_as: str = ""  # a security provider's warning shown in place of the page
     findings: list[Finding] = field(default_factory=list)  # for the report and the score

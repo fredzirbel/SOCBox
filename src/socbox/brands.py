@@ -31,7 +31,7 @@ def owned_by_brand(hostname: str, config: dict[str, Any]) -> bool:
     """Does a known brand own this host? The name alone is no proof (paypal.com.pt)."""
     site = tldextract.extract(hostname)
     domain = site.registered_domain.lower()
-    if not domain:
+    if not domain or on_free_host(hostname, config):
         return False
     for brand_fqdn in config.get("brands", []):
         key = tldextract.extract(brand_fqdn).domain.lower()
@@ -42,3 +42,8 @@ def owned_by_brand(hostname: str, config: dict[str, Any]) -> bool:
         if site.domain.lower() == key and key in (config.get("brands_worldwide", []) or []):
             return True
     return False
+
+
+def on_free_host(hostname: str, config: dict[str, Any]) -> bool:
+    """Can anybody publish under this name within minutes?"""
+    return any(hostname.endswith("." + host) for host in config.get("free_hosts", []) or [])

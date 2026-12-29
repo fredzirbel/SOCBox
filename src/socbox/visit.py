@@ -67,7 +67,8 @@ _MAX_BODY = 2000
 _MAX_FRAMES = 10
 
 # Response headers that say something about the server behind a request
-_HEADERS = re.compile(r"content-(?:type|disposition|length)|location|server|x-(?:ms|okta)-.*")
+_HEADERS = re.compile(r"content-(?:type|disposition|length)|location|server|x-azure-ref"
+                      r"|x-(?:ms|okta)-.*")
 
 _BUSY = re.compile(
     r"checking your browser|verifying|please wait|just a moment|redirect|loading|preparing"
@@ -123,6 +124,11 @@ _LOOK = """() => {
         empty: !document.querySelector('input,img,canvas,video,svg,iframe'),
     };
 }"""
+
+# A script fills in fields without a trace in the HTML. This leaves one.
+_SHOW_VALUES = """() => document
+    .querySelectorAll('input:not([type]),input[type=text],input[type=email]')
+    .forEach(field => field.value && field.setAttribute('value', field.value))"""
 
 # Finds the next thing that a victim would do in this frame.
 _NEXT_STEP = """([lure, submit, sideEffect, leaveAlone, tried]) => {
@@ -611,6 +617,7 @@ class _Visitor:
         html = ""
         for frame in self._frames():
             try:
+                frame.evaluate(_SHOW_VALUES)
                 html += frame.content()[:_MAX_HTML] + "\n"
             except Exception as exc:
                 logger.debug("Could not read a frame of %s: %s", self.page.url, exc)

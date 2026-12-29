@@ -19,7 +19,7 @@ from socbox.analyzers import ADDRESS_ANALYZERS, VISIT_ANALYZERS
 from socbox.analyzers.page_content import PageContentAnalyzer
 from socbox.browser import launch_browser
 from socbox.classification import classify
-from socbox.detectors import malware, phishing
+from socbox.detectors import aitm, malware, oauth, phishing
 from socbox.models import (
     AnalyzerResult,
     AnalyzerStatus,
@@ -272,6 +272,9 @@ def scan_url(
 
     landing = pages[visit.landing] if pages else PageFacts(problem=visit.problem)
     evidence = [
+        # Of the proofs, the first one names the attack.
+        *aitm.detect(visit, pages, config),
+        *oauth.detect(visit, pages, config),
         *phishing.detect(visit, pages, config),
         *malware.detect(visit, pages, config),
     ]

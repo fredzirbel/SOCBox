@@ -185,11 +185,12 @@ brands:
   - barclays.com
   - usbank.com
   - pnc.com
+  - okta.com
 
 # How a brand writes its name, where that differs from the domain. The first
 # name is the one that SOC Box shows.
 brand_names:
-  microsoft: [Microsoft, Office 365, Microsoft 365, OneDrive, SharePoint, Outlook Web]
+  microsoft: [Microsoft, Office 365, Office365, Microsoft 365, OneDrive, SharePoint, Outlook Web]
   facebook: [Facebook, Meta for Business, Meta Business]
   paypal: PayPal
   bankofamerica: Bank of America
@@ -218,6 +219,10 @@ brand_names:
   usbank: U.S. Bank
   pnc: PNC
 
+# Products that companies run on their own servers and addresses, with the maker's
+# name on the sign-in page. Such a page is no proof of a fake.
+self_hosted: [GitHub, Okta, SharePoint, Outlook Web]
+
 # Brands that own their name under every ending, such as amazon.de. For all
 # others the name alone proves nothing: roblox.com.pt isn't Roblox.
 brands_worldwide: [google, amazon, ebay, yahoo, dhl, booking, airbnb, americanexpress, citibank, binance, walmart, shopee, hsbc, santander, barclays]
@@ -226,8 +231,14 @@ brands_worldwide: [google, amazon, ebay, yahoo, dhl, booking, airbnb, americanex
 # microsoftonline.com must not count as a fake one.
 brand_domains:
   google: [youtube.com, gmail.com, blogger.com, android.com, withgoogle.com, goo.gle]
-  microsoft: [microsoftonline.com, live.com, office.com, outlook.com, azure.com, msn.com, bing.com, skype.com, xbox.com, windows.com, visualstudio.com, sharepoint.com, office365.com, github.com, linkedin.com]
-  apple: [icloud.com]
+  microsoft: [microsoftonline.com, live.com, office.com, outlook.com, azure.com, msn.com, bing.com, skype.com, xbox.com, windows.com, visualstudio.com, sharepoint.com, office365.com, github.com, linkedin.com, microsoftonline.us, microsoftonline.cn, microsoft365.com, cloud.microsoft, windowsazure.com, b2clogin.com, ciamlogin.com, mcas.ms, dynamics.com, powerapps.com, office365.us, sharepoint.us]
+  apple: [icloud.com, apple.com.cn, icloud.com.cn]
+  adobe: [adobelogin.com, acrobat.com, behance.net]
+  capitalone: [capitalone.ca, capitalone.co.uk]
+  hsbc: [hsbcnet.com]
+  santander: [santanderbank.com]
+  barclays: [barclaycard.co.uk, barclaycardus.com]
+  verizon: [verizonwireless.com, vzw.com]
   amazon: [aws.com, awsapps.com, primevideo.com, audible.com, twitch.tv]
   facebook: [meta.com, messenger.com, instagram.com, whatsapp.com]
   instagram: [facebook.com, meta.com]
@@ -236,17 +247,18 @@ brand_domains:
   discord: [discord.gg, discordapp.com]
   chase: [jpmorgan.com, jpmorganchase.com]
   bankofamerica: [bofa.com, ml.com]
-  wellsfargo: [wf.com]
+  wellsfargo: [wf.com, wellsfargoadvisors.com]
   citibank: [citi.com, citigroup.com]
   americanexpress: [amex.com]
   docusign: [docusign.net]
   dropbox: [dropboxusercontent.com, hellosign.com]
   twitter: [x.com]
-  github: [githubassets.com, githubstatus.com]
+  github: [ghe.com, githubassets.com, githubstatus.com]
   xfinity: [comcast.net, comcast.com]
   steampowered: [steamcommunity.com, steamgames.com, valvesoftware.com]
   epicgames: [unrealengine.com, fortnite.com]
   metamask: [consensys.io, consensys.net]
+  okta: [oktapreview.com, okta-emea.com, okta-gov.com, okta.mil, oktacdn.com]
 
 # Site builders and hosts where anybody can publish a page within minutes
 free_hosts:
@@ -279,6 +291,12 @@ free_hosts:
   - lovable.app
   - notion.site
   - surge.sh
+  - r2.dev
+  - cloudapp.azure.com
+  - azurewebsites.net
+  - azurestaticapps.net
+  - web.core.windows.net
+  - blob.core.windows.net
 
 url_shorteners:
   - bit.ly
