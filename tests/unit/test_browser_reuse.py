@@ -11,11 +11,8 @@ class _FakeBrowser:
     def __init__(self) -> None:
         self.closed = False
 
-    @property
-    def contexts(self):  # accessed by _get_browser's health check
-        if self.closed:
-            raise RuntimeError("browser is closed")
-        return []
+    def is_connected(self) -> bool:
+        return not self.closed
 
     def close(self) -> None:
         self.closed = True
@@ -65,6 +62,7 @@ def test_scans_reuse_the_browser_until_it_dies(monkeypatch) -> None:
     _, b3 = scanner._get_browser()
     assert b3 is not b1
     assert len(launches) == 2
+    assert [browser for _, browser in scanner._all_browsers] == [b3]
 
     _reset_thread_state()
 

@@ -42,8 +42,6 @@ def test_disposition_set_and_preserved_on_resave(tmp_path) -> None:
     store.save_entries([_entry()])
     assert store.load_entries()[0]["disposition"]["disposition"] == "TP"
 
-    assert store.disposition_counts().get("TP") == 1
-
 
 def test_set_disposition_unknown_scan(tmp_path) -> None:
     store.init(tmp_path / "t.db")

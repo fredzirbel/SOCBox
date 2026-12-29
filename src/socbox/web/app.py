@@ -37,11 +37,12 @@ from socbox.config import get_api_key, load_config
 from socbox.enrich import enrich_ips
 from socbox.feeds.virustotal import scanned_engine_total
 from socbox.indicators import host_of
-from socbox.models import ScanReport
+from socbox.models import RiskCategory, ScanReport
 from socbox.netguard import target_block_reason
 from socbox.scanner import scan_url, shutdown_browser
 from socbox.web import ticket
 from socbox.web.auth import (
+    SameOriginMiddleware,
     SecurityHeadersMiddleware,
     build_csp,
     init_auth,
@@ -223,6 +224,8 @@ app.mount("/screenshots", StaticFiles(directory=str(_SCREENSHOT_DIR)), name="scr
 # /health routes. Fail-closed validation for a real OIDC deploy runs in main().
 init_auth(app, _config)
 
+app.add_middleware(SameOriginMiddleware)
+
 # Security response headers (outermost: applies to every response, incl. auth
 # redirects/401s). Added after init_auth so it wraps the auth + session layers.
 app.add_middleware(SecurityHeadersMiddleware, csp=build_csp(_config))
@@ -234,10 +237,13 @@ _scans: dict[str, dict[str, Any]] = {}
 _bulk_scans: dict[str, dict[str, Any]] = {}
 _scans_lock = threading.RLock()
 _bulk_scans_lock = threading.RLock()
+_ID = re.compile(r"[0-9a-f]{12}")  # of a scan or a bulk session
 _CACHE_FILE = _SCREENSHOT_DIR / "scan_cache.json"
 _BULK_CACHE_FILE = _SCREENSHOT_DIR / "bulk_cache.json"
 _DB_PATH = _SCREENSHOT_DIR / "socbox.db"  # durable scans + dispositions
 _CACHE_TTL = 86400  # 24 hours in seconds
+_MAX_BULK = 50  # links in one batch
+_MAX_BULK_URL = 10_000
 
 logger = logging.getLogger(__name__)
 
@@ -287,7 +293,6 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
         FeedResult,
         FileDownloadInfo,
         Finding,
-        RiskCategory,
         ThreatClassification,
     )
 
@@ -484,6 +489,52 @@ def _store_report(scan_id: str, report: ScanReport, alert: dict[str, str]) -> di
 # ---------------------------------------------------------------------------
 
 
+class _InputError(Exception):
+    """The input can't be scanned. The message tells the analyst why."""
+
+    def __init__(self, message: str, **more: Any) -> None:
+        super().__init__(message)
+        self.more = more
+
+
+def _clean_bulk(data: dict[str, Any]) -> dict[str, Any]:
+    """Check a bulk session that a client sent. Everybody who opens it gets it back."""
+    bulk_id, urls, results = data.get("bulk_id"), data.get("urls"), data.get("results")
+    if not isinstance(bulk_id, str) or not _ID.fullmatch(bulk_id):
+        raise _InputError("bulk_id must be 12 characters from 0-9 and a-f")
+    urls = [str(url)[:_MAX_BULK_URL] for url in urls] if isinstance(urls, list) else []
+    results = results if isinstance(results, list) else []
+    if max(len(urls), len(results)) > _MAX_BULK:
+        raise _InputError(f"A batch can have {_MAX_BULK} links")
+    try:
+        created = datetime.fromisoformat(str(data.get("created")))
+    except ValueError:
+        created = None
+    if created is None or created.tzinfo is None:
+        created = datetime.now(timezone.utc)
+    return {
+        "bulk_id": bulk_id,
+        "urls": urls,
+        "results": [_clean_bulk_result(result) for result in results],
+        "created": created.isoformat(),
+    }
+
+
+def _clean_bulk_result(result: Any) -> dict[str, Any] | None:
+    if not isinstance(result, dict):
+        return None
+    scan_id, category = result.get("scan_id"), result.get("risk_category")
+    if scan_id and not (isinstance(scan_id, str) and _ID.fullmatch(scan_id)):
+        raise _InputError("scan_id must be 12 characters from 0-9 and a-f")
+    confidence = result.get("confidence")
+    return {
+        "scan_id": scan_id or None,
+        "risk_category": category if category in [c.value for c in RiskCategory] else None,
+        "confidence": confidence if isinstance(confidence, (int, float)) else None,
+        "error": bool(result.get("error")),
+    }
+
+
 def _load_bulk_cache() -> None:
     """Load bulk scan sessions from disk."""
     global _bulk_scans
@@ -497,8 +548,8 @@ def _load_bulk_cache() -> None:
                 try:
                     ts = datetime.fromisoformat(bs["created"])
                     if (now - ts).total_seconds() < _CACHE_TTL:
-                        _bulk_scans[bs["bulk_id"]] = bs
-                except (ValueError, TypeError, KeyError):
+                        _bulk_scans[bs["bulk_id"]] = _clean_bulk(bs)
+                except (ValueError, TypeError, KeyError, _InputError):
                     continue
         logger.info("Loaded %d cached bulk session(s) from disk.", len(_bulk_scans))
     except Exception as exc:
@@ -559,14 +610,6 @@ def _resolve_ip(url: str) -> str:
     from socbox.dns_util import resolve_hostname
 
     return resolve_hostname(url)
-
-
-class _InputError(Exception):
-    """The input can't be scanned. The message tells the analyst why."""
-
-    def __init__(self, message: str, **more: Any) -> None:
-        super().__init__(message)
-        self.more = more
 
 
 @app.exception_handler(_InputError)
@@ -921,11 +964,13 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
     """
     streaming = request.query_params.get("stream") == "1"
     bulk_id = request.query_params.get("bulk", "")
+    if not _ID.fullmatch(bulk_id):
+        bulk_id = ""
 
     with _scans_lock:
         entry = _scans.get(scan_id)
 
-    if streaming:
+    if streaming and _ID.fullmatch(scan_id):
         # Render skeleton - scan is likely still in progress
         return templates.TemplateResponse(
             request,
@@ -1319,12 +1364,21 @@ _jobs: dict[str, dict[str, Any]] = {}
 _jobs_lock = threading.RLock()
 
 
-def _post_webhook(url: str, payload: dict[str, Any]) -> None:
-    """Best-effort POST of a scan result to a callback URL."""
-    timeout = _config.get("notifications", {}).get("webhook_timeout", 10)
+def _post_result(callback: str, payload: dict[str, Any]) -> None:
+    """Best-effort POST of a scan result to the caller's address, or else to the admin's."""
+    settings = _config.get("notifications", {})
+    url = callback or settings.get("webhook_url", "")
+    if not url:
+        return
+    # The admin's address may be an internal one. The caller's is checked again for the
+    # connection itself, because its name can lead somewhere else by now.
+    send = egress.request if callback else http_requests.request
     try:
         # No redirects: only the address that was checked may get the result.
-        http_requests.post(url, json=payload, timeout=timeout, allow_redirects=False)
+        send(
+            "POST", url, json=payload, timeout=settings.get("webhook_timeout", 10),
+            allow_redirects=False,
+        )
     except Exception as exc:
         logger.warning("Webhook POST to %s failed: %s", url, exc)
 
@@ -1337,14 +1391,12 @@ def _run_async_job(job_id: str, url: str, alert: dict[str, str], callback: str) 
         result = _report_to_tap(entry, scan_id)
         with _jobs_lock:
             _jobs[job_id].update(status="done", scan_id=scan_id, result=result)
-        if callback:
-            _post_webhook(callback, {"job_id": job_id, **result})
+        _post_result(callback, {"job_id": job_id, **result})
     except Exception as exc:
         logger.error("Async job %s failed: %s", job_id, exc)
         with _jobs_lock:
             _jobs[job_id].update(status="error", error=str(exc))
-        if callback:
-            _post_webhook(callback, {"job_id": job_id, "status": "error", "error": str(exc)})
+        _post_result(callback, {"job_id": job_id, "status": "error", "error": str(exc)})
 
 
 @app.post("/api/v1/scan/async")
@@ -1357,11 +1409,11 @@ async def v1_scan_async(request: Request) -> JSONResponse:
     # server-side. Validate it against the same guard as scan targets so it
     # can't be pointed at internal services / cloud metadata. The config
     # webhook_url is admin-set and trusted (may legitimately be internal).
-    supplied_callback = (body.get("callback_url") or "").strip()
-    if supplied_callback:
+    callback = str(body.get("callback_url") or "").strip()
+    if callback:
         cfg = _config.get("ssrf", {})
         reason = target_block_reason(
-            supplied_callback,
+            callback,
             block_private=cfg.get("block_private", True),
             allowlist=cfg.get("allowlist", []),
         )
@@ -1369,9 +1421,6 @@ async def v1_scan_async(request: Request) -> JSONResponse:
             return JSONResponse(
                 {"error": f"callback_url blocked: {reason}"}, status_code=400,
             )
-        callback = supplied_callback
-    else:
-        callback = _config.get("notifications", {}).get("webhook_url", "")
 
     job_id = uuid.uuid4().hex[:12]
     with _jobs_lock:
@@ -1490,6 +1539,7 @@ async def bulk_page(request: Request) -> HTMLResponse:
         {
             "bulk_restore": bulk_data or "null",
             "max_concurrent": _MAX_CONCURRENT_SCANS,
+            "max_links": _MAX_BULK,
             "route": egress.route(),
         },
     )
@@ -1538,21 +1588,13 @@ async def api_bulk_save(request: Request) -> JSONResponse:
     Returns:
         JSON confirmation with the bulk_id.
     """
-    body = await request.json()
-    bulk_id = body.get("bulk_id", "")
-    if not bulk_id:
-        bulk_id = uuid.uuid4().hex[:12]
-
+    body = await _json_body(request)
+    session = _clean_bulk({**body, "bulk_id": body.get("bulk_id") or uuid.uuid4().hex[:12]})
     with _bulk_scans_lock:
-        _bulk_scans[bulk_id] = {
-            "bulk_id": bulk_id,
-            "urls": body.get("urls", []),
-            "results": body.get("results", []),
-            "created": body.get("created", datetime.now(timezone.utc).isoformat()),
-        }
+        _bulk_scans[session["bulk_id"]] = session
     _save_bulk_cache()
 
-    return JSONResponse({"bulk_id": bulk_id})
+    return JSONResponse({"bulk_id": session["bulk_id"]})
 
 
 @app.get("/api/bulk/{bulk_id}")

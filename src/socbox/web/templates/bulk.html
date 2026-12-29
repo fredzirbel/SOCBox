@@ -75,10 +75,11 @@
     var bulkCreated = "";
     var _saving = false;  /* debounce API saves */
 
+    /* Safe as text and inside of a quoted attribute */
     function esc(s) {
-        var el = document.createElement("span");
-        el.textContent = s || "";
-        return el.innerHTML;
+        return String(s || "").replace(/[&<>"']/g, function (c) {
+            return "&#" + c.charCodeAt(0) + ";";
+        });
     }
 
     function defang(url) {
@@ -155,12 +156,13 @@
                 "Malicious File Download": "malicious_download",
                 "Suspicious File Download": "suspicious_download"
             };
-            var cls = catMap[risk] || "could_not_check";
+            var cls = catMap.hasOwnProperty(risk) ? catMap[risk] : "could_not_check";
             cells[2].innerHTML = '<span class="badge badge-status-completed">Done</span>';
             cells[3].innerHTML = '<span class="badge badge-' + cls + '">' + esc(risk) + '</span>';
             cells[4].textContent = confidence ? confidence.toFixed(0) + "%" : "--";
             cells[5].innerHTML = scanId
-                ? '<a href="/results/' + esc(scanId) + '?bulk=' + esc(bulkId) + '" class="btn btn-sm">VIEW</a>'
+                ? '<a href="/results/' + encodeURIComponent(scanId) + '?bulk=' +
+                    encodeURIComponent(bulkId) + '" class="btn btn-sm">VIEW</a>'
                 : '';
             if (rowGated[i]) cells[5].insertAdjacentHTML("beforeend", solveButtonHtml(i));
             delete rowAnalyzerCount[i];
@@ -205,7 +207,7 @@
         .then(function (r) { return r.json(); })
         .then(function (data) {
             if (data.scan_id) {
-                window.open("/results/" + data.scan_id + "?stream=1", "_blank");
+                window.open("/results/" + encodeURIComponent(data.scan_id) + "?stream=1", "_blank");
             } else {
                 alert(data.error || "Could not start interactive scan");
             }
@@ -217,6 +219,7 @@
        hard-capped). Launching more rows than the server has workers just queues
        them, so keep these in lockstep. */
     var MAX_CONCURRENT = {{ max_concurrent | default(3) }};
+    var MAX_LINKS = {{ max_links }};
     var activeScans = 0;
 
     function updateProgress() {
@@ -314,7 +317,7 @@
             }
 
             var scanId = data.scan_id;
-            var es = new EventSource("/stream/" + scanId);
+            var es = new EventSource("/stream/" + encodeURIComponent(scanId));
 
             es.addEventListener("analyzer", function () {
                 rowAnalyzerCount[i] = (rowAnalyzerCount[i] || 0) + 1;
@@ -338,7 +341,7 @@
 
             es.addEventListener("already_complete", function () {
                 es.close();
-                fetch("/api/results/" + scanId)
+                fetch("/api/results/" + encodeURIComponent(scanId))
                     .then(function (r) { return r.json(); })
                     .then(function (data) {
                         var rpt = data.report;
@@ -447,8 +450,9 @@
         .then(function (data) {
             document.getElementById("bulk-start").disabled = false;
             if (!data.links) { refuse(data.error || "The text could not be read."); return; }
-            if (data.links.length > 50) {
-                refuse("The text holds " + data.links.length + " links. A batch can have 50.");
+            if (data.links.length > MAX_LINKS) {
+                refuse("The text holds " + data.links.length + " links. A batch can have " +
+                    MAX_LINKS + ".");
                 return;
             }
             startBatch(data);
@@ -569,47 +573,13 @@
             var result = bulkResults[i];
             if (!result || result.error || !result.scan_id) continue;
             pending.push(
-                fetch("/api/results/" + result.scan_id).then(function (r) { return r.json(); })
+                fetch("/api/results/" + encodeURIComponent(result.scan_id)).then(function (r) { return r.json(); })
             );
         }
 
         Promise.all(pending).then(function (results) {
-            var allText = [];
-            results.forEach(function (data) {
-                if (!data.report) return;
-                var rpt = data.report;
-                var lines = [];
-                lines.push("=== SOC Box Scan Report ===");
-                lines.push("URL (defanged): " + (rpt.defanged_url || defang(rpt.url)));
-                lines.push("Classification: " + rpt.risk_category + (rpt.confidence ? " (" + rpt.confidence.toFixed(0) + "% confidence)" : ""));
-                lines.push("Scanned: " + rpt.timestamp);
-                if (data.ip) lines.push("Resolved IP: " + defang(data.ip));
-                lines.push("Domain: " + (data.domain || ""));
-                lines.push("");
-                lines.push("--- Reason ---");
-                lines.push(rpt.recommendation);
-
-                if (rpt.feed_results && rpt.feed_results.length) {
-                    lines.push("");
-                    lines.push("--- Threat Feed Results ---");
-                    rpt.feed_results.forEach(function (f) {
-                        var tag = f.matched ? "[MATCH]" : "[CLEAR]";
-                        lines.push(tag + " " + f.feed_name + ": " + (f.details || "No details"));
-                    });
-                }
-
-                if (rpt.redirect_chain && rpt.redirect_chain.length) {
-                    lines.push("");
-                    lines.push("--- Redirect Chain (" + rpt.redirect_chain.length + " hops) ---");
-                    lines.push(rpt.redirect_chain.map(function (h) { return defang(h); }).join(" -> "));
-                }
-
-                lines.push("");
-                lines.push("=== End SOC Box Report ===");
-                allText.push(lines.join("\n"));
-            });
-
-            navigator.clipboard.writeText(allText.join("\n\n---\n\n")).then(function () {
+            var notes = results.map(function (data) { return data.ticket_note; }).filter(Boolean);
+            navigator.clipboard.writeText(notes.join("\n\n---\n\n")).then(function () {
                 var btn = document.getElementById("bulk-copy-all");
                 btn.textContent = "Copied!";
                 setTimeout(function () { btn.textContent = "Copy All Reports"; }, 2000);

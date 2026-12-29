@@ -31,17 +31,13 @@ def _kql_str(value: str) -> str:
 
     The generated queries are pasted by an analyst into Defender/Sentinel, and
     some pivots (notably the download filename from ``Content-Disposition``) are
-    attacker-controlled. Escaping backslashes/quotes and stripping newlines
+    attacker-controlled. Escaping backslashes/quotes and replacing control
+    characters, such as all kinds of line breaks,
     stops a crafted value from breaking out of the string or injecting extra
     query lines.
     """
-    return (
-        str(value or "")
-        .replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\r", " ")
-        .replace("\n", " ")
-    )
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", str(value or ""))
+    return text.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def kql_list(values: list[str]) -> str:

@@ -9,7 +9,6 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import tldextract
 from playwright.sync_api import Browser, Playwright, sync_playwright
@@ -20,7 +19,7 @@ from socbox.analyzers.page_content import PageContentAnalyzer
 from socbox.browser import launch_browser
 from socbox.classification import classify
 from socbox.detectors import aitm, malware, oauth, phishing
-from socbox.indicators import collect
+from socbox.indicators import collect, host_of
 from socbox.models import (
     AnalyzerResult,
     AnalyzerStatus,
@@ -91,14 +90,11 @@ def _get_browser(interactive: bool = False) -> tuple[Playwright, Browser]:
             _close_thread_browser()
             pw = browser = None
         else:
-            try:
-                # Health check - access a property to see if the browser is alive
-                _ = browser.contexts
+            if browser.is_connected():
                 return pw, browser
-            except Exception:
-                logger.warning("Thread-local browser is dead, restarting…")
-                _close_thread_browser()
-                pw = browser = None
+            logger.warning("Thread-local browser is dead, restarting…")
+            _close_thread_browser()
+            pw = browser = None
 
     pw = sync_playwright().start()
     browser = launch_browser(pw.chromium, interactive=interactive)
@@ -126,6 +122,8 @@ def _close_thread_browser() -> None:
         except Exception:
             pass
         _tls.browser = None
+        with _all_browsers_lock:
+            _all_browsers[:] = [entry for entry in _all_browsers if entry[1] is not browser]
 
     if pw is not None:
         try:
@@ -290,6 +288,8 @@ def scan_url(
     verdict = decide(
         results, feeds, [*outside_evidence(pages, file), *evidence], file, landing.problem, config,
     )
+    if pages and visit.problem and verdict.reason != visit.problem:
+        verdict.reasons.append(visit.problem)
     # What SOC Box says by itself, as if nobody else knew the page yet. The live test
     # uses it: a page that VirusTotal lists says little about how well SOC Box
     # recognizes new ones.
@@ -352,7 +352,7 @@ def scan_url(
 
 
 def _domain(url: str) -> str:
-    host = urlparse(url).hostname or ""
+    host = host_of(url)
     return tldextract.extract(host).registered_domain or host
 
 

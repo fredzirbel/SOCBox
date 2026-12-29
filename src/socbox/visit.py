@@ -9,6 +9,7 @@ in a made-up account or clicks the button that the page wants to be clicked.
 from __future__ import annotations
 
 import base64
+import functools
 import logging
 import re
 import shutil
@@ -25,12 +26,14 @@ from urllib.parse import quote, quote_plus, urlparse
 import requests
 from playwright.sync_api import Browser, BrowserContext, ElementHandle, Frame, Page
 from playwright.sync_api import Request as BrowserRequest
+from playwright.sync_api import TimeoutError as BrowserTimeout
 
 from socbox import egress
 from socbox.brands import owned_by_brand
 from socbox.browser import (
     CAPTCHA_SIGNATURES,
     GATE_TEXT_LENGTH,
+    BrowserProcess,
     bypass_cloudflare_warning,
     create_context,
     detect_interactive_captcha,
@@ -48,8 +51,12 @@ logger = logging.getLogger(__name__)
 
 EventCallback = Callable[[str, dict], None] | None
 
-# Seconds for a whole visit, without the time that a person needs for a CAPTCHA
+# Seconds for a whole visit, without the time that a person needs for a CAPTCHA. After
+# the margin, SOC Box ends the browser: a page can block most calls to it forever.
 _BUDGET = 45
+_MARGIN = 15
+# At the command line, a person may think about a CAPTCHA for this long.
+_OPERATOR_TIME = 3600
 _LOAD_TIMEOUT = 20
 # A page is ready after this long without a new page, or without any request
 _CALM = 3.0
@@ -92,8 +99,45 @@ _SIDE_EFFECT = (
     r"|checkout|delete|remove|cancel|invite|rsvp|attend|donate|book|join|register|sign[ -]?up"
     r"|create (an )?account|allow|agree|send|reply|share|transfer|report)\b"
 )
+# The same in an address, a script or a name: /approvals/4711/ok, optOut(), id=delete-user.
+# Without words that such names also use for harmless things (send, share, order, report).
+_SIDE_EFFECT_TARGET = (
+    r"\b((un)?subscri(be|ption)s?|opt ?(in|out)|approv(e|als?)|accept|reject(ion)?|decline|deny"
+    r"|pay|buy|purchase(?! ?order)|checkout|delet(e|ion)|remov(e|al)|cancel(lation)?|rsvp|donate"
+    r"|join|regist(er|ration)|sign ?up|create ?(an ?)?(account|user)|deactivate|revoke"
+    r"|invite|vote)\b"
+)
+# The same in a sentence. It decides what "Continue" or "Yes" next to it means.
+_SIDE_EFFECT_CONTEXT = (
+    r"\b((un)?subscribe|opt[ -]?(in|out)|approve|accept|agree to|reject|decline|deny|delete"
+    r"|remove|cancel|deactivate|close (your|my|the|this) account|withdraw|revoke|rsvp|attend"
+    r"|donate|vote|register|sign[ -]?up|create (an |your |a new )?account"
+    r"|join\b(?!.{0,20}\b(meeting|call|webinar|conference))"
+    r"|pay (now|this|your|with|invoice|[$€£]?\d+)"
+    r"|(transfer|send|release) (money|funds|(the |this |your )?payment|[$€£]?\d+)"
+    r"|(confirm|place|submit|complete) (\w+ ){0,2}(order|purchase|booking|transfer|payment|report)"
+    r"|report (a|an|the|this)|book (a|an|your))\b"
+)
+# Labels that say nothing about what happens. Others, like "View document", do.
+_NEUTRAL = (
+    r"\b(continue|proceed|next|verify|start(ed)?|click here|claim|update|confirm|submit|ok|yes"
+    r"|enter|access|unlock)\b"
+)
+# Forms that make an account or set a password. All others with a password only let
+# somebody in who has an account already, so the made-up one can't do anything there.
+_NEW_ACCOUNT = (
+    r"\b(regist(er|ration)|sign ?up|(create|open) ((an|a|my|your|new|free) )*(account|user)"
+    r"|new (account|user)|join\b(?!.{0,20}\b(meeting|call|webinar|conference)))\b"
+)
+_NEW_PASSWORD = r"\b((re)?set|change|choose|create|pick|new) ((a|your|my|new|strong) )*password\b"
 # Forms and pages where even a harmless word has such an effect
 _LEAVE_ALONE = r"newsletter|mailing list|subscri|opt[ -]?out|rsvp"
+
+_STEP_PATTERNS = {
+    "lure": _LURE, "submit": _SUBMIT, "sideEffect": _SIDE_EFFECT, "target": _SIDE_EFFECT_TARGET,
+    "context": _SIDE_EFFECT_CONTEXT, "neutral": _NEUTRAL, "newAccount": _NEW_ACCOUNT,
+    "newPassword": _NEW_PASSWORD, "leaveAlone": _LEAVE_ALONE,
+}
 
 # Reports what the page copies, and keeps it off this computer's own clipboard.
 _CLIPBOARD_HOOK = """(() => {
@@ -131,38 +175,109 @@ _SHOW_VALUES = """() => document
     .forEach(field => field.value && field.setAttribute('value', field.value))"""
 
 # Finds the next thing that a victim would do in this frame.
-_NEXT_STEP = """([lure, submit, sideEffect, leaveAlone, tried]) => {
-    [lure, submit, sideEffect, leaveAlone] =
-        [lure, submit, sideEffect, leaveAlone].map(words => new RegExp(words, 'i'));
+_NEXT_STEP = """([patterns, tried]) => {
+    const is = {};
+    for (const name in patterns) is[name] = new RegExp(patterns[name], 'i');
     const shown = el => {
         const r = el.getBoundingClientRect(), s = getComputedStyle(el);
         return r.width > 1 && r.height > 1 && r.right > 0 && r.bottom > 0 && !el.disabled &&
             s.visibility === 'visible' && s.opacity !== '0' &&
             !el.closest('[aria-hidden=true]');
     };
-    const label = el => (el.innerText || el.value || el.ariaLabel || el.title || '')
-        .replace(/\\s+/g, ' ').trim();
+    const tidy = text => text.replace(/\\s+/g, ' ').trim();
+    const label = el => tidy(el.innerText || el.value || el.ariaLabel || el.title || '');
     const all = (root, css) => [...root.querySelectorAll(css)].filter(shown);
-    const heading = document.title + ' ' + (document.querySelector('h1')?.innerText || '');
-    if (leaveAlone.test(heading)) return null;
     const press = 'button,input[type=submit],input[type=button],[role=button]';
+    const attributes = (el, ...names) => names.map(name => el?.getAttribute(name) || '').join(' ');
+    // "/api/optOut?do=delete_user" as words. A few names are no words.
+    const words = text => text.slice(0, 1000).replace(/pay(pal|slip|roll)|sharepoint/gi, ' ')
+        .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^a-z0-9]+/gi, ' ');
 
-    const fields = all(document, 'input').filter(i => !i.readOnly);
-    const passwords = fields.filter(i => i.type === 'password');
-    const account = fields.find(i => i.type === 'email' || (['text', 'tel'].includes(i.type) &&
+    const top = document.title + ' ' + (document.querySelector('h1')?.innerText || '');
+    if (is.leaveAlone.test(top)) return null;
+    const headings = tidy([document.title, ...all(document, 'h1,h2').slice(0, 20)
+        .map(h => h.innerText)].join('. ')).slice(0, 2000);
+    const signIn = /\\b(sign|log)[ -]?(in|on)\\b/i;
+    const signInOrUp = /in (or|and|\\/) (sign[ -]?up|register|create (an )?account)/gi;
+
+    // What pressing *el* does, as far as its names and its form tell.
+    const target = el => {
+        const form = el.form || el.closest('form');
+        let script = attributes(el, 'onclick');
+        // Copying a command and changing the page are no actions for a person.
+        if (/clipboard|execCommand/.test(script)) script = '';
+        script = script.replace(/\\.remove\\w*\\(|cancelBubble/g, ' ');
+        const hidden = form ? [...form.querySelectorAll('input[type=hidden]')].slice(0, 30)
+            .map(i => i.name + ' ' + i.value).filter(text => text.length < 40) : [];
+        return words([attributes(el, 'href', 'formaction', 'id', 'name', 'title'),
+            attributes(form, 'action', 'id', 'name', 'onsubmit'), ...hidden,
+            ...Object.values(el.dataset)].join(' ')) + ' ' + words(script);
+    };
+    // The text around *el*, without other buttons and without what every page says.
+    const near = el => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let before = '', after = '';
+        for (let node = walker.nextNode(), n = 0; node && n < 5000; node = walker.nextNode(), n++) {
+            const parent = node.parentElement;
+            if (!node.data.trim() || el.contains(node) || !parent.checkVisibility() ||
+                parent.closest('a,button,[role=button],nav,footer,option')) continue;
+            if (el.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING) {
+                before = (before + ' ' + node.data).slice(-400);
+            } else if ((after += ' ' + node.data).length > 200) break;
+        }
+        return tidy(before + ' . ' + after.slice(0, 200)).replace(
+            /[^.!?]{0,200}\\b(cookies?|terms|polic(y|ies)|conditions)\\b[^.!?]{0,200}/gi, ' ');
+    };
+    const forSomebody = el => is.target.test(target(el)) ||
+        is.target.test(words(location.pathname + location.search)) ||
+        is.context.test(headings.replace(signInOrUp, ' ')) || is.context.test(near(el));
+
+    // Forms for a message, a payment or a new account are not for a made-up visitor.
+    const card = /\\bcc-(number|csc|exp)|card.?(no|num)|\\bcv[vc]\\b|cc.?num/i;
+    const refused = scope => {
+        const passwords = all(scope, 'input[type=password]');
+        const about = el => words(attributes(el, 'name', 'id', 'placeholder', 'aria-label') +
+            ' ' + [...el.labels || []].map(l => l.innerText).join(' '));
+        return passwords.length > 1 || all(scope, 'textarea').length > 0 ||
+            all(scope, 'input').some(i => card.test(
+                attributes(i, 'autocomplete', 'name', 'id', 'placeholder', 'aria-label'))) ||
+            passwords.some(p => is.newPassword.test(headings) || is.newPassword.test(about(p)) ||
+                (p.autocomplete === 'new-password' && !signIn.test(headings) &&
+                    !accountIn(scope))) ||
+            (passwords.length > 0 && (
+                (is.newAccount.test(headings) && !signIn.test(headings)) ||
+                is.newAccount.test(words(attributes(scope, 'action', 'id', 'name')))));
+    };
+    const fieldsIn = scope => all(scope, 'input').filter(i => !i.readOnly);
+    const accountIn = scope => fieldsIn(scope).find(i => i.type === 'email' ||
+        (['text', 'tel'].includes(i.type) &&
         /e-?mail|user|login|account|phone|identifier/i.test(
             [i.name, i.id, i.autocomplete, i.placeholder, i.ariaLabel].join(' '))));
-    const anchor = passwords[0] || account;
-    if (anchor) {
-        const form = anchor.closest('form') || document.body;
+
+    const scopeOf = el => el.form || document.body;
+    const inputs = fieldsIn(document);
+    const anchors = [...inputs.filter(i => i.type === 'password'), accountIn(document)];
+    for (const anchor of anchors) {
+        if (!anchor) continue;
+        const form = scopeOf(anchor), passwords = fieldsIn(form).filter(i => i.type === 'password');
+        if (refused(form)) continue;
         const buttons = all(form, press);
-        const button = buttons.find(b => submit.test(label(b)) && !sideEffect.test(label(b)));
-        const safe = button || !buttons.some(b => sideEffect.test(label(b)));
-        if (safe && (passwords.length || !leaveAlone.test(form.innerText))) {
-            return {kind: passwords.length ? 'password' : 'email', score: 0, passwords,
-                account: account && !account.value ? account : null, anchor,
-                el: button || null, text: button ? label(button).slice(0, 60) : ''};
+        // With a password, "Approve" and the like are only the name of the lure.
+        const wrong = b => passwords.length ? is.newAccount.test(label(b) + ' ' + target(b)) ||
+                (!anchor.form && is.target.test(target(b)))
+            : is.sideEffect.test(label(b)) || is.target.test(target(b));
+        const button = buttons.find(b => is.submit.test(label(b)) && !wrong(b));
+        if (!button && buttons.some(wrong)) continue;
+        if (!passwords.length) {
+            if (is.leaveAlone.test(form.innerText)) continue;
+            const el = button || anchor;
+            if (signIn.test(headings + ' ' + label(el)) ? is.target.test(target(el))
+                : forSomebody(el)) continue;
         }
+        const account = accountIn(form);
+        return {kind: passwords.length ? 'password' : 'email', score: 0, passwords,
+            account: account && !account.value ? account : null, anchor,
+            el: button || null, text: button ? label(button).slice(0, 60) : ''};
     }
 
     const links = all(document, 'a[href],[onclick],' + press);
@@ -170,26 +285,50 @@ _NEXT_STEP = """([lure, submit, sideEffect, leaveAlone, tried]) => {
     const boxes = [...document.querySelectorAll('div,span,label,li')].slice(0, 3000).filter(
         el => el.children.length < 3 && !el.closest('a[href],[onclick],' + press) &&
             getComputedStyle(el).cursor === 'pointer' && shown(el));
-    let best = null;
+    const found = [];
     for (const el of [...links, ...boxes]) {
-        const text = label(el), target = el.getAttribute('href') || '';
-        if (!text || text.length > 60 || !lure.test(text) || tried.includes(text + target) ||
-            sideEffect.test(text + ' ' + target.replace(/[_/?=&]/g, ' ')) ||
-            leaveAlone.test(el.closest('form')?.innerText || '')) continue;
+        const text = label(el), href = el.getAttribute('href') || '';
+        if (!text || text.length > 60 || !is.lure.test(text) || tried.includes(text + href) ||
+            is.sideEffect.test(text + ' ' + href.replace(/[_/?=&]/g, ' '))) continue;
         const r = el.getBoundingClientRect(), s = getComputedStyle(el);
         const score = Math.min(r.width * r.height, 30000) / 30000 +
             (el.matches(press) ? 1 : 0) +
             (s.backgroundColor !== 'rgba(0, 0, 0, 0)' ? 0.5 : 0) +
             (r.top < innerHeight ? 0.5 : 0) -
             (el.closest('nav,header,footer') ? 1.5 : 0);
-        if (!best || score > best.score) best = {kind: 'click', score, el, text, target};
+        found.push({kind: 'click', score, el, text, target: href});
     }
-    return best;
+    return found.sort((a, b) => b.score - a.score).slice(0, 100).find(({el, text}) => {
+        const form = el.form || el.closest('form');
+        const sends = form && el.matches(press);
+        const neutral = sends || is.neutral.test(text);
+        return !is.target.test(target(el)) && !is.leaveAlone.test(form?.innerText || '') &&
+            !(form && refused(form)) && !(neutral && (
+                (el.matches(press) && refused(document.body)) || forSomebody(el)));
+    }) || null;
 }"""
 
 
+def readable_url(url: str) -> str:
+    """Return *url* so that ``urlparse`` accepts it. It refuses some that browsers take."""
+    try:
+        urlparse(url)
+    except ValueError:
+        return url.replace("[", "%5B").replace("]", "%5D")
+    return url
+
+
+class _Recorded:
+    """Something with an address that the page chose."""
+
+    url: str
+
+    def __post_init__(self) -> None:
+        self.url = readable_url(self.url)
+
+
 @dataclass
-class Screen:
+class Screen(_Recorded):
     """One state of the page, after its scripts ran."""
 
     action: str  # what SOC Box did to get here, "" for the page that the link opens
@@ -201,7 +340,7 @@ class Screen:
 
 
 @dataclass
-class Request:
+class Request(_Recorded):
     """One request that the page made."""
 
     method: str
@@ -215,7 +354,7 @@ class Request:
 
 
 @dataclass
-class Download:
+class Download(_Recorded):
     """One file that the site delivered."""
 
     filename: str
@@ -238,7 +377,7 @@ class Visit:
     clipboard: list[str] = field(default_factory=list)
     external_apps: list[str] = field(default_factory=list)  # such as search-ms:query=...
     captcha: str = ""  # "solved", or "closed" if a person was asked in vain
-    problem: str = ""  # why the page could not be seen
+    problem: str = ""  # why the page could not be seen, or not to the end
     folder: str = ""  # holds the downloads
 
     @property
@@ -299,6 +438,7 @@ def open_link(
         visitor.start(browser)
     except Exception as exc:
         logger.warning("The browser can't run, loading %s without it: %s", url, exc)
+        visitor.close()
         _load_without_browser(visit, config)
         return visit
     try:
@@ -307,8 +447,11 @@ def open_link(
         logger.warning("The visit to %s ended early: %s", url, exc)
     finally:
         visitor.close()
-    if not visit.screens:
+    if visitor.stuck or visitor.watchdog.fired:
+        visit.problem = "The page stopped answering, so SOC Box could not check all of it."
+    elif not visit.screens:
         visit.problem = _why_unseen(visit)
+    if not visit.screens:
         visitor.emit("screenshot", {"filename": ""})
     return visit
 
@@ -320,6 +463,70 @@ def _why_unseen(visit: Visit) -> str:
     if egress.is_private(host):
         return f"The site leads to a private address ({host}). SOC Box doesn't open those."
     return f"The page could not be opened{' through the VPN' if egress.through_vpn() else ''}."
+
+
+def _guarded(handler: Callable[..., None]) -> Callable[..., None]:
+    """Keep errors out of the browser's event loop. One there would end the whole visit."""
+    @functools.wraps(handler)
+    def call(*args: Any) -> None:
+        try:
+            handler(*args)
+        except Exception as exc:
+            logger.debug("An event of the page was not recorded: %s", exc)
+    return call
+
+
+class _Watchdog:
+    """Ends the browsers of a visit when its time is over, whatever the page does.
+
+    It ends the newest one first. If that was only the CAPTCHA viewer, the visit
+    can go on in its own browser.
+    """
+
+    def __init__(self) -> None:
+        self.fired = False
+        self._browsers: list[tuple[Browser, BrowserProcess]] = []
+        self._until = 0.0
+        self._timer: threading.Timer | None = None
+        self._lock = threading.RLock()
+
+    def guard(self, browser: Browser) -> None:
+        entry = browser, BrowserProcess(browser)
+        with self._lock:
+            self._browsers.append(entry)
+
+    def release(self, browser: Browser) -> None:
+        with self._lock:
+            self._browsers = [entry for entry in self._browsers if entry[0] is not browser]
+
+    def allow(self, seconds: float) -> None:
+        """Give the visit this much time from now on."""
+        with self._lock:
+            self._until = time.monotonic() + seconds
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(seconds, self._time_over)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._browsers.clear()
+            if self._timer is not None:
+                self._timer.cancel()
+
+    def _time_over(self) -> None:
+        with self._lock:
+            # The visit can get more time, or end, in the moment that the timer runs out.
+            if not self._browsers or time.monotonic() < self._until:
+                return
+            browser, process = self._browsers.pop()
+            if browser.is_connected():
+                logger.warning("A page stopped answering, ending its browser")
+                self.fired = True
+                process.kill()
+            if self._browsers:
+                self.allow(_MARGIN)
 
 
 # There is one display for the live viewer, so analysts solve one CAPTCHA at a time.
@@ -352,23 +559,31 @@ class _Visitor:
         self.deadline = self.changed + _BUDGET
         self.viewer: Browser | None = None
         self.has_viewer = False
+        self.watchdog = _Watchdog()
+        self.stuck = False  # a part of what the page shows could not be read
+        self.frame_missing = False
+        self.stuck_frames: set[Frame] = set()
 
     # --- Recording ------------------------------------------------------------
 
     def start(self, browser: Browser) -> None:
         self.browser = browser
+        self.watchdog.guard(browser)
+        self.watchdog.allow(_BUDGET + _MARGIN)
         self._watch(create_context(browser))
 
     def _watch(self, context: BrowserContext) -> None:
         """Open a window in *context* and record everything that happens there."""
         self.context = context
-        context.expose_binding("__socboxCopied", lambda source, text: self._copied(text))
+        context.expose_binding(
+            "__socboxCopied", _guarded(lambda source, text: self._copied(text)),
+        )
         context.add_init_script(_CLIPBOARD_HOOK)
-        context.on("request", self._on_request)
-        context.on("response", self._on_response)
-        context.on("requestfinished", self._on_request_end)
-        context.on("requestfailed", self._on_request_end)
-        context.on("page", self._on_page)
+        context.on("request", _guarded(self._on_request))
+        context.on("response", _guarded(self._on_response))
+        context.on("requestfinished", _guarded(self._on_request_end))
+        context.on("requestfailed", _guarded(self._on_request_end))
+        context.on("page", _guarded(self._on_page))
         self._use(context.new_page())
 
     def _use(self, page: Page) -> None:
@@ -378,9 +593,11 @@ class _Visitor:
         main_frame = session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
 
         def navigation(event: dict) -> None:
-            scheme = urlparse(event["url"]).scheme
-            if scheme not in ("http", "https", "about", "blob", "data", "javascript", "file"):
-                _keep(self.visit.external_apps, event["url"])
+            url = readable_url(event["url"])
+            if urlparse(url).scheme not in (
+                "http", "https", "about", "blob", "data", "javascript", "file",
+            ):
+                _keep(self.visit.external_apps, url)
 
         def progress(event: dict) -> None:
             self.files.setdefault(event["guid"], {}).update(event)
@@ -397,19 +614,19 @@ class _Visitor:
                 reply |= {"responseCode": 200, "responseHeaders": headers}
             session.send("Fetch.continueResponse", reply)
 
-        session.on("Page.frameRequestedNavigation", navigation)
-        session.on("Page.downloadWillBegin", progress)
-        session.on("Page.downloadProgress", progress)
-        session.on("Fetch.requestPaused", answer)
+        session.on("Page.frameRequestedNavigation", _guarded(navigation))
+        session.on("Page.downloadWillBegin", _guarded(progress))
+        session.on("Page.downloadProgress", _guarded(progress))
+        session.on("Fetch.requestPaused", _guarded(answer))
         session.send("Page.enable")
         session.send("Fetch.enable", {
             "patterns": [{"resourceType": "Document", "requestStage": "Response"}],
         })
 
     def _on_page(self, page: Page) -> None:
-        page.on("download", self._on_download)
-        page.on("websocket", lambda socket: self._keep_request(
-            Request("GET", socket.url, "websocket")))
+        page.on("download", _guarded(self._on_download))
+        page.on("websocket", _guarded(lambda socket: self._keep_request(
+            Request("GET", socket.url[:_MAX_TEXT], "websocket"))))
 
     def _on_request(self, request: BrowserRequest) -> None:
         record = Request(
@@ -520,7 +737,7 @@ class _Visitor:
             if self.next_page or self.page.url.startswith("chrome-error:"):
                 return  # no answer
         self._check_alive()
-        simulate_human_behavior(self.page)
+        self._act_human()
         self._settle()
         if is_cloudflare_warning(self.page):
             # The warning itself is evidence. Behind it is the page that it is about.
@@ -534,7 +751,6 @@ class _Visitor:
         self._add_screen()
         self.landed = True
         self._save_files()
-        self.visit.landing = max(len(self.visit.screens) - 1, 0)
         if self.visit.screens:
             self.emit("screenshot", {"filename": self.visit.screens[-1].screenshot})
         if self.visit.redirect_chain:
@@ -553,9 +769,21 @@ class _Visitor:
             self.page.wait_for_timeout(200)
         self._check_alive()
 
+    def _act_human(self) -> None:
+        """Move the mouse. Over a frame that hangs, that would hang too."""
+        if len(self.page.frames) > 1:
+            self._settle()
+            if not all(self._answers(frame) for frame in self.page.frames[1:]):
+                return
+        simulate_human_behavior(self.page)
+
     def _check_alive(self) -> None:
         """Raise if a script keeps the page busy forever. Most calls would wait for its end."""
-        self.page.locator("html").wait_for(state="attached", timeout=5000)
+        try:
+            self.page.locator("html").wait_for(state="attached", timeout=5000)
+        except BrowserTimeout:
+            self.stuck = not self.next_page  # else it is only slow
+            raise
 
     def _wait_while_busy(self) -> None:
         """Give a page that is still "checking your browser" the time to go on."""
@@ -591,10 +819,11 @@ class _Visitor:
         A PayPal button or a CAPTCHA doesn't make a page look like PayPal or Google.
         """
         frames = [self.page.main_frame]
+        self.frame_missing = False
         for frame in self.page.frames[1:]:
             if len(frames) > _MAX_FRAMES:
                 break
-            host = urlparse(frame.url).hostname or ""
+            host = urlparse(readable_url(frame.url)).hostname or ""
             if owned_by_brand(host, self.config) or any(
                 part in frame.url for parts in CAPTCHA_SIGNATURES.values() for part in parts
             ):
@@ -603,9 +832,27 @@ class _Visitor:
                 box = frame.frame_element().bounding_box()
             except Exception:  # it is gone already
                 continue
-            if box and box["width"] >= 50 and box["height"] >= 20:
+            if not box or box["width"] < 50 or box["height"] < 20:
+                continue
+            if self._answers(frame):
                 frames.append(frame)
+            else:
+                self.frame_missing = True
         return frames
+
+    def _answers(self, frame: Frame) -> bool:
+        """Is there an answer from this frame? One from another site can hang by itself."""
+        try:
+            frame.locator("html").wait_for(
+                state="attached", timeout=100 if frame in self.stuck_frames else 1500,
+            )
+        except BrowserTimeout:
+            self.stuck_frames.add(frame)
+            return False
+        except Exception:  # it is gone already
+            return True
+        self.stuck_frames.discard(frame)
+        return True
 
     def _add_screen(self) -> bool:
         """Record what the window shows now. Return False if that is nothing new."""
@@ -630,6 +877,9 @@ class _Visitor:
             document.status if document else 200,
         )
         self.visit.screens.append(screen)
+        self.stuck = self.stuck or self.frame_missing
+        if not self.landed:
+            self.visit.landing = len(self.visit.screens) - 1
         if self.screenshot_dir:
             host = re.sub(r"[^a-z0-9-]", "_", urlparse(self.visit.url).hostname or "unknown")
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
@@ -663,6 +913,7 @@ class _Visitor:
             return True
         started = time.monotonic()
         if self.interactive:
+            self.watchdog.allow(_OPERATOR_TIME)
             solved = wait_for_manual_captcha_solve(self.page, provider)
         else:
             solved = self._hand_over()
@@ -671,6 +922,7 @@ class _Visitor:
             })
         self.changed = time.monotonic()
         self.deadline += self.changed - started
+        self.watchdog.allow(max(self.deadline - self.changed, 0) + _MARGIN)
         self.visit.captcha = "solved" if solved else "closed"
         if solved:
             self._settle()
@@ -682,12 +934,16 @@ class _Visitor:
         Many gates accept a solution only in the browser where it was solved.
         """
         timeout_ms = self.config.get("interactive", {}).get("session_timeout_ms", 180_000)
+        self.watchdog.allow(timeout_ms / 1000 + _MARGIN)
         if not _viewer.acquire(timeout=timeout_ms / 1000):
             return False
         self.has_viewer = True
+        # Also for starting the viewer and loading the page
+        self.watchdog.allow(timeout_ms / 1000 + 30 + _MARGIN)
         old = self.context, self.page
         try:
             self.viewer = launch_browser(self.browser.browser_type, interactive=True)
+            self.watchdog.guard(self.viewer)
             # A person sits in front of this one, so it doesn't pretend to be anything
             # else. CAPTCHA providers turn away browsers that contradict themselves.
             self._watch(self.viewer.new_context(
@@ -711,6 +967,7 @@ class _Visitor:
                 self.viewer.close()
             except Exception as exc:
                 logger.debug("Closing the viewer failed: %s", exc)
+            self.watchdog.release(self.viewer)
             self.viewer = None
         if self.has_viewer:
             self.has_viewer = False
@@ -722,6 +979,12 @@ class _Visitor:
         except Exception as exc:
             logger.debug("Closing the window failed: %s", exc)
         self._close_viewer()
+        self.watchdog.stop()
+        # Files that the end of the visit cut off. Their names still say something.
+        self.visit.downloads += [
+            Download(file.suggested_filename[:255], file.url[:_MAX_TEXT], trigger=trigger)
+            for file, trigger in self.new_files[:_MAX_TEXTS]
+        ]
 
     # --- Walking on -------------------------------------------------------------
 
@@ -771,7 +1034,7 @@ class _Visitor:
         for frame in self._frames():
             try:
                 found = frame.evaluate_handle(
-                    _NEXT_STEP, [_LURE, _SUBMIT, _SIDE_EFFECT, _LEAVE_ALONE, tried],
+                    _NEXT_STEP, [_STEP_PATTERNS, tried],
                 )
                 info = found.evaluate("s => s && [s.kind, s.score, s.text, s.target || '']")
                 if info:

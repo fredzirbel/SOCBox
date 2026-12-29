@@ -28,7 +28,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from authlib.integrations.starlette_client import OAuth
-from starlette.datastructures import MutableHeaders
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse
@@ -91,14 +91,6 @@ def _valid_bearer(request: Request) -> bool:
     return bool(presented) and any(secrets.compare_digest(presented, t) for t in tokens)
 
 
-def current_user(request: Request) -> dict | None:
-    """Return the logged-in user dict (``{email, sub}``) or None."""
-    try:
-        return request.session.get("user")
-    except Exception:
-        return None
-
-
 # ---------------------------------------------------------------------------
 # Enforcement middleware (pure ASGI - SSE-safe)
 # ---------------------------------------------------------------------------
@@ -139,6 +131,59 @@ class AuthMiddleware:
         else:
             response = RedirectResponse(url="/login", status_code=302)
         await response(scope, receive, send)
+
+
+class SameOriginMiddleware:
+    """Refuse requests that another website makes a visitor's browser send.
+
+    Browsers say where a request comes from, in headers that a page can't change.
+    Programs such as a SOAR send neither header and are not affected.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+            headers = Headers(scope=scope)
+            refusal = None
+            if _from_another_site(headers):
+                refusal = 403, (
+                    "This request comes from another website. Behind a reverse proxy, "
+                    "pass on the Host or the X-Forwarded-Host header."
+                )
+            elif scope["path"].startswith("/api/") and not _is_json(headers):
+                refusal = 415, "Send JSON, with the header Content-Type: application/json"
+            if refusal:
+                status, message = refusal
+                response = JSONResponse({"error": message, "detail": message}, status)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def _from_another_site(headers: Headers) -> bool:
+    site = headers.get("sec-fetch-site", "")
+    if site in ("same-origin", "none"):  # "none": the user, not a page
+        return False
+    origin = headers.get("origin")
+    if site == "cross-site" or origin is None:
+        return site == "cross-site"
+    # The address that the browser used, also if a proxy in front changed the Host.
+    own = [headers.get("host", ""), *headers.get("x-forwarded-host", "").split(",")]
+    public = (_auth(_cfg).get("oidc") or {}).get("redirect_url") or ""
+    own.append(urlparse(public).netloc)
+    sender = urlparse(origin)
+    default = {"http": ":80", "https": ":443"}.get(sender.scheme, "")
+    return sender.netloc.lower().removesuffix(default) not in {
+        host.strip().lower().removesuffix(default) for host in own if host.strip()
+    }
+
+
+def _is_json(headers: Headers) -> bool:
+    """Is the body JSON? A request without a body has no type."""
+    kind = headers.get("content-type", "application/json").split(";")[0].strip().lower()
+    return kind == "application/json"
 
 
 # ---------------------------------------------------------------------------
@@ -270,7 +315,7 @@ class SecurityHeadersMiddleware:
                 headers = MutableHeaders(scope=message)
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-                headers.setdefault("Referrer-Policy", "no-referrer")
+                headers.setdefault("Referrer-Policy", "same-origin")
                 if self.csp:
                     headers.setdefault("Content-Security-Policy", self.csp)
             await send(message)

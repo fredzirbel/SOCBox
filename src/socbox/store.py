@@ -119,15 +119,3 @@ def set_disposition(
             (disposition, by, at, note, scan_id),
         )
         return cur.rowcount > 0
-
-
-def disposition_counts() -> dict[str, int]:
-    """Return counts per disposition (for the accuracy story / dashboards)."""
-    if _db_path is None:
-        return {}
-    with _lock, _connect() as conn:
-        rows = conn.execute(
-            "SELECT disposition, COUNT(*) FROM scans WHERE disposition IS NOT NULL "
-            "GROUP BY disposition"
-        ).fetchall()
-    return {d: n for d, n in rows}

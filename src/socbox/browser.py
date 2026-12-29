@@ -16,8 +16,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import random
+import re
+import shutil
+import signal
+import subprocess
 import sys
+import time
 
 from playwright.sync_api import (
     Browser,
@@ -234,9 +240,8 @@ def _captcha_token_present(page: Page) -> bool:
 def _poll_for_solve(page: Page, timeout_ms: int) -> bool:
     """Poll for a solved-CAPTCHA response token until *timeout_ms* elapses.
 
-    The terminal-free resume signal shared by the CLI no-TTY path and the web
-XX response-token field means the challenge was
-    solved (the widget itself stays on the page). Does not stash state.
+    The resume signal when there is no terminal: a filled response-token field
+    means the challenge was solved (the widget itself stays on the page).
 
     Args:
         page: The Playwright page showing the challenge.
@@ -427,6 +432,45 @@ def launch_browser(chromium: BrowserType, *, interactive: bool = False) -> Brows
         "headed/interactive" if interactive else "headless",
     )
     return browser
+
+
+class BrowserProcess:
+    """The process of a browser, to end it when it doesn't listen any more."""
+
+    def __init__(self, browser: Browser) -> None:
+        session = browser.new_browser_cdp_session()
+        try:
+            processes = session.send("SystemInfo.getProcessInfo")["processInfo"]
+            command = session.send("SystemInfo.getInfo")["commandLine"]
+        finally:
+            session.detach()
+        self.id: int = next(p["id"] for p in processes if p["type"] == "browser")
+        profile = re.search(r"--user-data-dir=(.*?playwright_[\w-]+)", command)
+        self.profile = profile.group(1) if profile else ""
+
+    def kill(self) -> None:
+        """End the browser with all its processes, and delete its temporary folders."""
+        folders = [self.profile] if self.profile else []
+        try:
+            # On Linux, Chrome keeps a socket in a second folder.
+            folders.append(os.path.dirname(os.readlink(f"{self.profile}/SingletonSocket")))
+        except OSError:
+            pass
+        try:
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/PID", str(self.id), "/T", "/F"],
+                    capture_output=True, timeout=10,
+                )
+            else:
+                # Playwright gives each browser a process group of its own.
+                os.killpg(self.id, signal.SIGKILL)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("Could not end browser process %d: %s", self.id, exc)
+            return
+        time.sleep(0.5)  # until nobody writes there any more
+        for folder in folders:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def create_context(browser: Browser) -> BrowserContext:

@@ -370,17 +370,6 @@ textarea.url-input {
 }
 .btn-primary:active { transform: translateY(0); }
 
-/* High-emphasis action used for analyst decisions. */
-.btn-cta {
-    background: linear-gradient(120deg, var(--brand-amber) 0%, var(--brand-amber-hover) 100%);
-    box-shadow: 0 4px 14px rgba(245, 158, 11, 0.32);
-}
-.btn-cta:hover {
-    color: #fff;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 22px rgba(245, 158, 11, 0.45);
-}
-
 .btn-sm {
     padding: 0.35rem 0.75rem;
     font-size: 0.8rem;
@@ -703,28 +692,6 @@ details summary:hover {
     color: var(--accent);
 }
 
-/* ---- Bulk Scan CTA (home page) ---- */
-
-.bulk-cta {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.75rem;
-    margin-top: 1.75rem;
-    padding-top: 1.25rem;
-    border-top: 1px solid var(--border);
-}
-
-.bulk-cta-text {
-    color: var(--text-muted);
-    font-size: 0.9rem;
-}
-
-.btn-bulk-cta {
-    padding: 0.5rem 1.25rem;
-    font-size: 0.88rem;
-}
-
 /* ---- Bulk Scan ---- */
 
 .bulk-textarea {
@@ -991,26 +958,6 @@ details summary:hover {
 }
 
 /* ---- Button variants ---- */
-
-.btn-warning {
-    background: #e67e22;
-    color: white;
-    border: none;
-    padding: 0.5rem 1.25rem;
-    border-radius: 6px;
-    font-size: 0.88rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background 0.2s, transform 0.1s;
-    text-decoration: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-}
-
-.btn-warning:hover {
-    background: #d35400;
-}
 
 .btn-sm {
     padding: 0.3rem 0.75rem;

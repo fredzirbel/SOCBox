@@ -22,11 +22,10 @@ SOC Box is an independent open-source project.
   - **Takes what you have** - paste a link or a whole alert (text, or JSON from Defender or Sentinel). SOC Box undoes `hxxps://evil[.]com`, unpacks links wrapped by Microsoft Safe Links, Proofpoint, Barracuda, Cisco and Google without opening them, and keeps the affected user, sender, sender IP and subject with the scan. Mimecast links can't be unpacked offline
   - **In-Browser CAPTCHA Solving** - pauses on an un-automatable CAPTCHA and surfaces the live detonation browser to the analyst (CLI on-screen, or transparent self-hosted noVNC takeover in the web UI); asks once per scan, and only when the CAPTCHA hides the page
   - **One visit per scan** - the link is loaded once, in one browser window, and every check reads the recording: redirects, requests, files, copied text. Phishing pages that work only once or block scripts are seen the way a visitor sees them
-  - **Walks on like a victim** - types a made-up account or clicks "View document", to reach what is behind the first page. It never types on a known brand's own site, and never presses buttons like Approve, Unsubscribe or Pay
+  - **Walks on like a victim** - types a made-up account or clicks "View document", to reach what is behind the first page. It never types on a known brand's own site. It leaves alone what would do something for a real person: buttons like Approve, Unsubscribe or Pay, a neutral "Continue" whose page, form or address says so, and forms for messages, cards and new accounts
   - **Screenshot of every screen**, with its address and what led to it
   - **File Download Analysis** - keeps the files that the page delivers, looks into archives, PDFs, Office files and shortcuts without running them, computes SHA-1 and SHA-256, queries VirusTotal and URLhaus
   - **Threat Feed Integration** - VirusTotal (severity-aware detection scaling), Google Safe Browsing, AbuseIPDB, URLhaus
-  - **Clickable Threat Labels** - VT threat labels link to OSINT search for malware family research
   - **OSINT Link Panel** - one-click links to VirusTotal (including redirect hops), URLScan.io, AbuseIPDB, and more
   - **Cloudflare Bypass** - navigates past Cloudflare phishing interstitials for analysis
   - **DNS-over-HTTPS Fallback** - resolves domains blocked by ISP/router DNS filters
@@ -114,7 +113,8 @@ egress:
   so the VPN has to let these two through. An HTTP proxy must allow CONNECT to ports 80, 443 and 43
 - **It fails closed**: if the proxy is down, the scan says so and nothing goes out
 - Private addresses stay blocked, also behind the VPN
-- Threat feeds, IP enrichment and webhooks are asked directly. They never touch the scanned site
+- Threat feeds, IP enrichment and the webhook of the config are asked directly. They never touch the
+  scanned site. A `callback_url` that an API caller sends takes the VPN too
 - The home page and each report say which way is in use: "home address" or "VPN"
 - In Docker, `127.0.0.1` is the container itself. Use `host.docker.internal` or the name of the
   VPN container
@@ -181,6 +181,11 @@ and strong matches set a minimum, for example 60 (Malicious) for 7 or more Virus
 
 - A sign-in page drawn as a picture isn't recognized
 - The visit goes on for at most four steps. What comes after that is not seen
+- **A click can have a real effect.** If a button has a neutral text such as "Continue", a script behind it
+  approves or cancels something, and nothing else on the page says so, SOC Box can't know that and may press it.
+  Set `interaction.enabled: false` to only look at the first page
+- A page that stops answering is ended after about 60 seconds. What was seen until then is judged, and the
+  report says so
 - When you solve a CAPTCHA in the web viewer, the page opens a second time, in the viewer's own browser
 - Link scanners in front of SOC Box can use up a link that works only once
 - Only the brands in `config/default.yaml` are known. Add the ones your users see
@@ -192,7 +197,8 @@ and strong matches set a minimum, for example 60 (Malicious) for 7 or more Virus
 SOC Box fetches attacker-controlled URLs server-side and renders their content back to analysts, so it is built to sit safely inside a SOC:
 
 - **Authentication** - analysts sign in via **OIDC SSO** (Azure AD / Okta); the AI triage agent / SOAR authenticates with **bearer service tokens**. A fail-closed, SSE-safe ASGI middleware gates every page, `/api/*`, `/stream`, and `/screenshots`. `auth.mode` ∈ {`oidc`, `dev`, `disabled`}; `dev` auto-login requires `SOCBOX_AUTH_DEV=1`.
-- **SSRF guard** - a scanned page can't point SOC Box at your internal network. Every connection of a scan, from the browser and from the analyzers, goes through a small proxy inside SOC Box (`src/socbox/egress.py`). It refuses private / loopback / link-local / cloud-metadata addresses, also after a redirect or a DNS change. The async webhook `callback_url` is checked too.
+- **SSRF guard** - a scanned page can't point SOC Box at your internal network. Every connection of a scan, from the browser and from the analyzers, goes through a small proxy inside SOC Box (`src/socbox/egress.py`). It refuses private / loopback / link-local / cloud-metadata addresses, also after a redirect or a DNS change. The async webhook `callback_url` that a caller sends takes the same way. Only the `notifications.webhook_url` of the config may be an internal address.
+- **Requests from other websites** - SOC Box refuses a POST that another website makes an analyst's browser send, and API calls that aren't JSON. Behind a reverse proxy, pass on the `Host` or the `X-Forwarded-Host` header (with its port, if it isn't 80 or 443), or SOC Box may take its own pages for foreign ones. API clients don't need to change anything.
 - **CAPTCHA viewer** - the noVNC viewer (port 6080) always has a password, by default a random one at every start.
 - **Rate limiting** - scan endpoints are capped per service token / client IP.
 - **XSS-safe reporting** - the analyst-facing report is rendered safely even when the scanned page's own content (filenames, page text, evidence) is hostile.
@@ -411,7 +417,7 @@ curl -X POST http://localhost:8080/api/v1/url/scan \
 # Fire-and-forget with a completion webhook
 curl -X POST http://localhost:8080/api/v1/scan/async \
   -H "Content-Type: application/json" \
-  -d '{"url":"https://suspicious-site.xyz","callback_url":"https://soar.internal/socbox-hook"}'
+  -d '{"url":"https://suspicious-site.xyz","callback_url":"https://soar.example.com/socbox-hook"}'
 ```
 
 ### SOAR Integration Example
