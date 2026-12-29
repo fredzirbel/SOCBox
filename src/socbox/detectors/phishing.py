@@ -7,14 +7,14 @@ import binascii
 import re
 from dataclasses import replace
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 
 import tldextract
 
-from socbox.brands import owned_by_brand
+from socbox.brands import names_a_service, owned_by_brand, uses_name
 from socbox.detectors import Evidence
 from socbox.models import PageFacts
-from socbox.visit import Visit, password_receivers
+from socbox.visit import Request, Visit, password_receivers
 
 # Many honest sites let one of these companies check the password for them.
 _SIGN_IN_SERVICES = frozenset({
@@ -56,6 +56,11 @@ _MAIL_LOGIN = re.compile(
     r"|\bpassword (?:of|for|to) your (?:e-?mail|mailbox)\b",
     re.IGNORECASE,
 )
+# Paths under which only the real services show their sign-in page
+MICROSOFT_PATH = re.compile(
+    r"^/(?:common|organizations|consumers)/(?:oauth2|login|reprocess|saml2|wsfed"
+    r"|getcredentialtype|federation)", re.IGNORECASE,
+)
 # A text of this length still belongs to a sign-in, not to a website that names a brand.
 _STEP_TEXT_LENGTH = 1500
 _ADDRESS = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}")
@@ -73,6 +78,18 @@ def detect(visit: Visit, facts: list[PageFacts], config: dict[str, Any]) -> list
         if page.brand == page.sign_in_code == "Okta":
             page = replace(page, brand="")  # companies have it at their own address, see aitm.py
         receiver = receivers.get(_site(page.host), "")
+        elsewhere = receiver or page.form_target
+        if page.sign_in_code == "Microsoft" and not (elsewhere or page.free_host):
+            answers = [r for r in visit.requests + visit.hops if _host(r.url) == page.host]
+            if on_microsofts_front(answers):
+                if page.new_domain or page.address_sign or not any(
+                    "x-ms-ests-server" in answer.headers for answer in answers
+                ):
+                    found.append(Evidence("phishing", False, (
+                        f"{page.host} shows Microsoft's sign-in code. Companies can have that at "
+                        f"their own address (Entra External ID), but copies look the same."
+                    ), "T1566.002"))
+                page = replace(page, sign_in_code="")
         shown = victim and (
             page.prefilled.lower() == victim or victim in page.text.lower()
         )
@@ -107,6 +124,23 @@ def join_steps(facts: list[PageFacts]) -> list[PageFacts]:
             first = page
         joined.append(page)
     return joined
+
+
+def on_microsofts_front(answers: list[Request]) -> bool:
+    """Can these answers come from a company's own address for Entra External ID?
+
+    Microsoft serves those through Azure Front Door, and never under /common/.
+    """
+    return any("x-azure-ref" in answer.headers for answer in answers) and not any(
+        MICROSOFT_PATH.match(urlparse(answer.url).path) for answer in answers
+    )
+
+
+def _host(url: str) -> str:
+    try:
+        return urlparse(url).hostname or ""
+    except ValueError:  # a page may ask for any nonsense
+        return ""
 
 
 def _site(host: str) -> str:
@@ -184,23 +218,23 @@ def _proof(page: PageFacts, receiver: str, config: dict[str, Any]) -> str:
                 f"but {page.host} has nothing to do with {brand}."
             )
         sign = page.address_sign
-        key = brand.lower().replace(" ", "")
-        host = page.host.lower()
-        if brand in (config.get("self_hosted", []) or []):
-            host = _site(host)  # github.company.com is how companies name their own server
-        if key in host:
+        if not sign and _poses_as_brand(page, config):
             sign = f"the address {page.host} uses the brand's name"
         if sign:
             return f"Fake {brand} sign-in page: it asks for a password, and {sign}."
 
     if page.brand and page.brand_address:
         brand = page.brand
-        if page.brand_address == "copy":
+        everyday = brand in (config.get("everyday_names") or [])
+        if page.brand_address == "copy" and not (everyday and not page.new_domain):
             return (
                 f"Copy of {brand}: the page names {brand}, "
                 f"but {page.host} isn't {brand}'s address."
             )
-        sign = page.address_sign or page.new_certificate
+        # A company's own server (github.company.com) gets a new certificate every few weeks.
+        sign = page.address_sign or (
+            page.new_certificate if uses_name(_site(page.host), brand, config) else ""
+        )
         if sign:
             return f"Fake {brand} page: the address {page.host} uses the brand's name, and {sign}."
 
@@ -239,6 +273,21 @@ def _proof(page: PageFacts, receiver: str, config: dict[str, Any]) -> str:
                 f"where anybody can publish a page."
             )
     return ""
+
+
+def _poses_as_brand(page: PageFacts, config: dict[str, Any]) -> bool:
+    """Does the address use the brand's name, and in a way that only a fake one does?
+
+    Companies name their own servers after a product: microsoft365.company.com.
+    """
+    site = page.host if page.free_host else _site(page.host)
+    if not uses_name(site, page.brand, config):
+        return False
+    everyday = page.brand in (config.get("everyday_names") or [])
+    return bool(
+        page.new_domain or page.new_certificate or page.free_host
+        or names_a_service(site) or (page.brand_leads_title and not everyday)
+    )
 
 
 def _hint(page: PageFacts, receiver: str, victim: str) -> str:

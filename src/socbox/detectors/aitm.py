@@ -13,17 +13,13 @@ from urllib.parse import urlparse
 
 import tldextract
 
-from socbox.brands import owned_by_brand
+from socbox.brands import owned_by_brand, plain
 from socbox.detectors import Evidence
-from socbox.detectors.phishing import join_steps
+from socbox.detectors.phishing import MICROSOFT_PATH, join_steps, on_microsofts_front
 from socbox.models import PageFacts
 from socbox.visit import Request, Visit
 
-# Paths under which only the real services show their sign-in page
-_MICROSOFT_PATH = re.compile(
-    r"^/(?:common|organizations|consumers)/(?:oauth2|login|reprocess|saml2|wsfed"
-    r"|getcredentialtype|federation)", re.IGNORECASE,
-)
+# A path under which only the real service shows its sign-in page
 _GOOGLE_PATH = re.compile(
     r"^/(?:v3/signin/|servicelogin|o/oauth2/|interactivelogin|_/signin/)", re.IGNORECASE,
 )
@@ -51,8 +47,8 @@ def detect(visit: Visit, facts: list[PageFacts], config: dict[str, Any]) -> list
         answers = foreign.get(page.host, [])
         paths = [urlparse(answer.url).path for answer in answers]
         if page.sign_in_code == "Microsoft" and (
-            page.code_rewritten and not _is_microsofts_front(answers)
-            or any(_MICROSOFT_PATH.match(path) for path in paths)
+            page.code_rewritten and not on_microsofts_front(answers)
+            or any(MICROSOFT_PATH.match(path) for path in paths)
         ):
             found.append(_passed_on("Microsoft", page.host))
         elif page.sign_in_code == "Google" and (
@@ -83,17 +79,7 @@ def _is_microsoft_server(answers: list[Request]) -> bool:
         or ("buid" in answer.cookies and any(n.startswith("esctx") for n in answer.cookies))
         for answer in answers
     )
-    return real and (not _is_microsofts_front(answers) or any(
-        _MICROSOFT_PATH.match(urlparse(answer.url).path) for answer in answers
-    ))
-
-
-def _is_microsofts_front(answers: list[Request]) -> bool:
-    """Can this be a company's own address for Entra External ID?
-
-    Microsoft serves those through Azure Front Door, and never under /common/.
-    """
-    return any("x-azure-ref" in answer.headers for answer in answers)
+    return real and not on_microsofts_front(answers)
 
 
 def _is_okta_server(answers: list[Request]) -> bool:
@@ -116,7 +102,7 @@ def _judge_okta(page: PageFacts, live: bool) -> list[Evidence]:
             f"Fake Okta sign-in page: {site.registered_domain} uses Okta's name, "
             f"but it doesn't belong to Okta.", technique,
         )]
-    if page.new_domain and page.organization:
+    if page.new_domain and page.organization and not _is_short_for(site.domain, page.organization):
         return [Evidence(
             kind, True,
             f"Fake Okta sign-in page for \"{page.organization}\": the address "
@@ -133,6 +119,16 @@ def _judge_okta(page: PageFacts, live: bool) -> list[Evidence]:
             f"but {sign}.", technique,
         )]
     return []
+
+
+def _is_short_for(domain: str, organization: str) -> bool:
+    """Can a part of *domain* be an acronym, such as "cto-group" for "Contoso"?"""
+    letters = re.sub(r"[^a-z0-9]", "", plain(organization))
+    for word in domain.lower().split("-"):
+        rest = iter(letters)
+        if 2 <= len(word) <= 5 and word[0] == letters[:1] and all(c in rest for c in word):
+            return True
+    return False
 
 
 def _judge_kit(page: PageFacts, visit: Visit, config: dict[str, Any]) -> list[Evidence]:

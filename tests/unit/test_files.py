@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import io
+import time
 import zipfile
 import zlib
 
 import pytest
 
+from socbox import files
 from socbox.analyzers.download import DownloadAnalyzer
 from socbox.config import load_config
 from socbox.detectors import Evidence, malware
@@ -125,6 +127,32 @@ def test_a_zip_bomb_stays_small() -> None:
     # Python has no output limit for this method, so the file in it is left alone.
     look = look_into(io.BytesIO(_zip({"a.pdf": _pdf()}, zipfile.ZIP_BZIP2)), "a.zip")
     assert look.names == ["a.pdf"] and not look.harmless
+
+
+def test_archives_in_archives_share_one_limit(monkeypatch) -> None:
+    opened = []
+    unpack = files._Budget.unpack
+
+    def count(budget, archive, member, limit):
+        data = unpack(budget, archive, member, limit)
+        opened.append(len(data or b""))
+        return data
+
+    monkeypatch.setattr(files._Budget, "unpack", count)
+    big = _zip({f"{n}.pdf": b"%PDF-" + bytes(9 * 1024 * 1024) for n in range(30)})
+    small = _zip({f"{n}.txt": b"x" for n in range(40)})
+    for inner, limit in ((big, 50 * 1024 * 1024), (small, 100_000)):
+        opened.clear()
+        started = time.monotonic()
+        look = look_into(io.BytesIO(_zip({f"{n}.zip": inner for n in range(30)})), "a.zip")
+        assert time.monotonic() - started < 5
+        assert sum(opened) <= limit and sum(map(bool, opened)) <= 100
+        assert not look.harmless
+    # Padding doesn't push the dangerous file out.
+    trap = _zip({f"{n:03}.txt": b"x" for n in range(200)} | {"z.zip": _zip({"cv.pdf.lnk": b"x"})})
+    assert "cv.pdf.lnk" in look_into(io.BytesIO(trap), "a.zip").trap
+    late = files._Budget(until=0)
+    assert look_into(io.BytesIO(small), "a.zip", 0, late).harmless is False
 
 
 def test_a_broken_zip_still_shows_its_names() -> None:

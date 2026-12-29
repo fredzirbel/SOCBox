@@ -82,13 +82,15 @@ _LINK = re.compile(
 _WWW = re.compile(r"(?<![\w./@%=-])www\.(?=[\w-]+\.\w)", re.IGNORECASE)
 _ONLY_LINK = re.compile(r"https?://[^\s<>\"]+", re.IGNORECASE)
 _IN_BRACKETS = re.compile(r"<\s{0,5}(https?://[^<>]{1,8000})>", re.IGNORECASE)
+_SENTENCE_ENDS = ".,;:!?'\"*>`\u2026\u201d\u2019"
 _PAIRS = {")": "(", "]": "[", "}": "{"}
 # example.com, 1.2.3.4:8080 or example.com/path, without a scheme
 _BARE = re.compile(
     r"(?:[^\W_][\w-]{0,62}\.){1,20}[^\W_][\w-]{0,62}\.?(?::\d{1,5})?(?:[/?#][^\s<>\"]*)?"
 )
 _DEFANGED_WORD = re.compile(
-    r"[^\s<>\"'|,;=]{0,300}(?:[\[({] ?(?:\.|dot) ?[\])}])[^\s<>\"'|,;]*", re.IGNORECASE,
+    r"(?<![^\s<>\"'|,;=])[^\s<>\"'|,;=]{0,300}"
+    r"(?:[\[({] ?(?:\.|dot) ?[\])}])[^\s<>\"'|,;]*", re.IGNORECASE,
 )
 _WRAPPING = " \t\r\n<>\"'`*,;()[]{}"
 
@@ -107,7 +109,7 @@ def _join_broken_links(text: str) -> str:
         text = quopri.decodestring(text.encode()).decode("utf-8", "replace")
 
     def in_one_piece(match: re.Match[str]) -> str:
-        several = re.search(r"\n\s*https?:", match[1], re.IGNORECASE)
+        several = re.search(r"\n[^\S\n]*https?:", match[1], re.IGNORECASE)
         return match[0] if several else "<" + re.sub(r"\s+", "", match[1]) + ">"
 
     text = _IN_BRACKETS.sub(in_one_piece, text)
@@ -130,11 +132,14 @@ def _join_broken_links(text: str) -> str:
 
 def _tidy(link: str) -> str:
     """Cut off what belongs to the sentence, and return "" if it isn't a web address."""
-    while link and (
-        link[-1] in ".,;:!?'\"*>`\u2026\u201d\u2019"
-        or (link[-1] in _PAIRS and link.count(link[-1]) > link.count(_PAIRS[link[-1]]))
-    ):
-        link = link[:-1]
+    # How many brackets were closed without being opened
+    extra = {end: link.count(end) - link.count(start) for end, start in _PAIRS.items()}
+    size = len(link)
+    while size and (link[size - 1] in _SENTENCE_ENDS or extra.get(link[size - 1], 0) > 0):
+        size -= 1
+        if link[size] in extra:
+            extra[link[size]] -= 1
+    link = link[:size]
     if len(link) > _MAX_LINK:
         return ""
     # Browsers read a backslash as a slash.

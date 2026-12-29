@@ -19,7 +19,8 @@ _LURE_TEXT_LENGTH = 2000
 
 _DEVICE_PAGE = re.compile(
     r"^https?://(?:(?:www\.)?microsoft\.com/(?:devicelogin|link)\b|aka\.ms/devicelogin"
-    r"|(?:login\.microsoftonline\.com|login\.microsoft\.com)/[^?#]{0,80}/deviceauth"
+    r"|(?:login\.microsoftonline\.(?:com|us)|login\.microsoft\.com|login\.windows\.net)"
+    r"/[^?#]{0,80}/deviceauth"
     r"|login\.live\.com/oauth20_remoteconnect|(?:www\.)?google\.com/device\b"
     r"|github\.com/login/device)", re.IGNORECASE,
 )
@@ -33,7 +34,8 @@ _LURE = re.compile(
 _COPY_CODE = re.compile(r"\b(?:copy|enter|paste|use)\b[^.!?]{0,30}\bcode\b", re.IGNORECASE)
 
 _CONSENT_PAGE = re.compile(
-    r"^https?://(?:(?:login\.microsoftonline\.com|login\.microsoft\.com|login\.live\.com)"
+    r"^https?://(?:(?:login\.microsoftonline\.(?:com|us)|login\.microsoft\.com|login\.live\.com"
+    r"|(?:login|sts)\.windows\.net)"
     r"/[^?#]{0,100}(?:authorize(?:\.srf)?|adminconsent)"
     r"|accounts\.google\.com/(?:signin/)?o/oauth2/[^?#]{0,60})(?:[?#]|$)", re.IGNORECASE,
 )

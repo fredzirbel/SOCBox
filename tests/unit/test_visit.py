@@ -31,6 +31,13 @@ PAGES = {
     "/filled": """<title>Portal</title><input type="email">
         <script>document.querySelector('input').value = 'jo@corp.test'</script>""",
     "/busy": "<title>Busy</title><script>while (true) {}</script>",
+    "/hidden": """<title>Hidden</title><style>.a{position:absolute;left:-9999px} .b{opacity:0}
+        .c{font-size:0} .d{width:1px;height:1px;overflow:hidden} .e{display:none}
+        .f{visibility:hidden} .g{height:0;overflow:hidden} .h{display:contents}</style>
+        <p>seen one</p><p class=a>secret</p><div class=b><b>secret</b></div><p class=c>secret</p>
+        <div class=d><div>secret</div></div><p class=e>secret</p><p class=f>secret</p>
+        <div class=g><p>secret</p></div><details><summary>seen two</summary>secret</details>
+        <div class=h>seen three</div><p style="margin-top:3000px">seen four</p>""",
     "/frame": "<title>Outside</title><iframe src='/login' width=400 height=300></iframe>",
 }
 
@@ -212,3 +219,13 @@ def test_finds_who_got_the_password(body):
 def test_a_field_that_a_script_filled_in_shows_in_the_html(site, config, chrome) -> None:
     visit = open_link(site[0] + "/filled", config, chrome)
     assert "jo@corp.test" in visit.screens[0].html.split("</script>")[0].split("<script>")[0]
+
+
+def test_the_text_that_a_visitor_can_read(chrome, site, config) -> None:
+    address, _ = site
+    seen = open_link(f"{address}/hidden", config, chrome)
+    seen.clean_up()
+    assert " ".join(seen.screens[0].text.split()) == "seen one seen two seen three seen four"
+    framed = open_link(f"{address}/frame", config, chrome)
+    framed.clean_up()
+    assert "Next" in framed.screens[0].text

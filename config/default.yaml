@@ -269,6 +269,20 @@ brand_domains:
   metamask: [consensys.io, consensys.net]
   okta: [oktapreview.com, okta-emea.com, okta-gov.com, okta.mil, oktacdn.com]
 
+# Single hosts of a brand on a domain that strangers can publish on too
+brand_hosts:
+  - login.windows.net
+  - sts.windows.net
+  - login.chinacloudapi.cn
+  - login.microsoftonline.de
+  - login.microsoftonline.us
+  - login.microsoftonline-p.com
+  - autologon.microsoftazuread-sso.com
+
+# Brands whose name is also an ordinary word or a common name. Kraken.io makes software
+# for pictures and Chase Elliott drives cars, so the name alone says less.
+everyday_names: [Apple, Chase, Steam, Kraken, Discord, Ledger, Booking.com, Santander]
+
 # Site builders and hosts where anybody can publish a page within minutes
 free_hosts:
   - weebly.com
