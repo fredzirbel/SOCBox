@@ -4,9 +4,8 @@ Turns a set of indicators (IP / domain / URL / file hash / email) into
 ready-to-paste Microsoft Defender XDR + Sentinel Advanced Hunting queries via
 deterministic templates - not tied to a scan, so analysts can pivot on any IOC.
 
-The per-scan escalation queries live in ``socbox.web.escalation``; this shares its
-``_kql_str`` escaper so attacker-controlled values (filenames, domains) can't
-break out of a KQL string literal.
+The queries of a scan live in ``socbox.web.escalation``. This tool uses the same
+builders, which escape every value.
 """
 
 from __future__ import annotations
@@ -18,9 +17,17 @@ from typing import Any
 import tldextract
 
 from socbox.alert import refang
-from socbox.web.escalation import _kql_str
-
-_LOOKBACK = "7d"
+from socbox.web.escalation import (
+    LOOKBACK,
+    connections,
+    email_delivery,
+    email_from,
+    file_execution,
+    file_on_disk,
+    kql,
+    kql_list,
+    url_clicks,
+)
 
 _HEX_RE = re.compile(r"^[A-Fa-f0-9]+$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -94,129 +101,44 @@ def classify_indicators(text: str) -> dict[str, list[str]]:
     return buckets
 
 
-def _kql_list(values: list[str]) -> str:
-    """Render values as a quoted, escaped KQL ``in``/``has_any`` list body."""
-    return ", ".join(f'"{_kql_str(v)}"' for v in values)
-
-
-def _q(name: str, description: str, query: str, platform: str = "Defender XDR") -> dict[str, str]:
-    return {"name": name, "description": description, "query": query, "platform": platform}
-
-
 def generate(indicators: dict[str, list[str]]) -> list[dict[str, str]]:
     """Build Advanced Hunting queries for whichever indicator types are present."""
     ind = {t: list(indicators.get(t, [])) for t in _TYPES}
     out: list[dict[str, str]] = []
 
     if ind["ips"]:
-        ips = _kql_list(ind["ips"])
-        out.append(_q(
-            "Endpoint connections to IP(s)",
-            "Devices that connected to the indicator IP(s) in the last 7 days.",
-            "DeviceNetworkEvents\n"
-            f"| where Timestamp > ago({_LOOKBACK})\n"
-            f"| where RemoteIP in~ ({ips})\n"
-            "| project Timestamp, DeviceName, InitiatingProcessAccountName, "
-            "RemoteIP, RemotePort, RemoteUrl, ActionType\n"
-            "| sort by Timestamp desc",
-        ))
-        out.append(_q(
+        out.append(kql(
             "Sign-ins from IP(s)",
             "Entra ID sign-ins originating from the indicator IP(s).",
             "SigninLogs\n"
-            f"| where TimeGenerated > ago({_LOOKBACK})\n"
-            f"| where IPAddress in ({ips})\n"
+            f"| where TimeGenerated > ago({LOOKBACK})\n"
+            f"| where IPAddress in ({kql_list(ind['ips'])})\n"
             "| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, "
             "Location, ResultType, ResultDescription\n"
             "| sort by TimeGenerated desc",
             platform="Sentinel",
         ))
-
     # Domains + URL hosts share the web/email/network pivots.
-    web = ind["domains"] + [u for u in ind["urls"] if u not in ind["domains"]]
+    web = list(dict.fromkeys(ind["domains"] + ind["urls"]))
     if web:
-        vals = _kql_list(web)
-        out.append(_q(
-            "Email delivery of URL(s)/domain(s)",
-            "Emails that delivered the indicator URL(s)/domain(s), with sender + recipient.",
-            "EmailUrlInfo\n"
-            f"| where Timestamp > ago({_LOOKBACK})\n"
-            f"| where Url has_any ({vals})\n"
-            f"| join kind=inner (EmailEvents | where Timestamp > ago({_LOOKBACK})) "
-            "on NetworkMessageId\n"
-            "| project Timestamp, SenderFromAddress, RecipientEmailAddress, Subject, "
-            "Url, DeliveryAction, NetworkMessageId\n"
-            "| sort by Timestamp desc",
-        ))
-        out.append(_q(
-            "URL clicks (Safe Links)",
-            "Users who clicked the indicator URL(s)/domain(s).",
-            "UrlClickEvents\n"
-            f"| where Timestamp > ago({_LOOKBACK})\n"
-            f"| where Url has_any ({vals})\n"
-            "| project Timestamp, AccountUpn, Url, ActionType, IPAddress\n"
-            "| sort by Timestamp desc",
-        ))
-        out.append(_q(
-            "Endpoint connections to domain(s)",
-            "Devices that connected to the indicator domain(s)/URL host(s).",
-            "DeviceNetworkEvents\n"
-            f"| where Timestamp > ago({_LOOKBACK})\n"
-            f"| where RemoteUrl has_any ({vals})\n"
-            "| project Timestamp, DeviceName, InitiatingProcessAccountName, "
-            "RemoteUrl, RemoteIP, ActionType\n"
-            "| sort by Timestamp desc",
-        ))
+        out += [url_clicks(web), email_delivery(web)]
+    if web or ind["ips"]:
+        out.append(connections(web, ind["ips"]))
 
     # File hashes (any of the three) drive endpoint file/process hunts.
-    hash_preds: list[str] = []
-    if ind["sha256"]:
-        hash_preds.append(f"SHA256 in~ ({_kql_list(ind['sha256'])})")
-    if ind["sha1"]:
-        hash_preds.append(f"SHA1 in~ ({_kql_list(ind['sha1'])})")
-    if ind["md5"]:
-        hash_preds.append(f"MD5 in~ ({_kql_list(ind['md5'])})")
-    if hash_preds:
-        pred = " or ".join(hash_preds)
-        out.append(_q(
-            "File on disk (by hash)",
-            "Devices where the indicator file was created/downloaded.",
-            "DeviceFileEvents\n"
-            f"| where Timestamp > ago({_LOOKBACK})\n"
-            f"| where {pred}\n"
-            "| project Timestamp, DeviceName, InitiatingProcessAccountName, "
-            "FileName, FolderPath, SHA256, ActionType\n"
-            "| sort by Timestamp desc",
-        ))
-        out.append(_q(
-            "File execution (by hash)",
-            "Devices where the indicator file was executed.",
-            "DeviceProcessEvents\n"
-            f"| where Timestamp > ago({_LOOKBACK})\n"
-            f"| where {pred}\n"
-            "| project Timestamp, DeviceName, AccountName, FileName, "
-            "ProcessCommandLine, SHA256, InitiatingProcessFileName\n"
-            "| sort by Timestamp desc",
-        ))
+    tests = [f"{name.upper()} in~ ({kql_list(ind[name])})"
+             for name in ("sha256", "sha1", "md5") if ind[name]]
+    if tests:
+        out += [file_on_disk(" or ".join(tests)), file_execution(" or ".join(tests))]
 
     if ind["emails"]:
-        emails = _kql_list(ind["emails"])
-        out.append(_q(
-            "Email from sender(s)",
-            "Messages from the indicator address(es), treating it as an external sender.",
-            "EmailEvents\n"
-            f"| where Timestamp > ago({_LOOKBACK})\n"
-            f"| where SenderFromAddress in~ ({emails})\n"
-            "| project Timestamp, SenderFromAddress, RecipientEmailAddress, Subject, "
-            "DeliveryAction, ThreatTypes, NetworkMessageId\n"
-            "| sort by Timestamp desc",
-        ))
-        out.append(_q(
+        out.append(email_from(ind["emails"], []))
+        out.append(kql(
             "Risky sign-ins for user(s)",
             "Failed/risky sign-ins, treating the address(es) as the affected UPN(s).",
             "SigninLogs\n"
-            f"| where TimeGenerated > ago({_LOOKBACK})\n"
-            f"| where UserPrincipalName in ({emails})\n"
+            f"| where TimeGenerated > ago({LOOKBACK})\n"
+            f"| where UserPrincipalName in~ ({kql_list(ind['emails'])})\n"
             '| where ResultType != "0" or RiskLevelDuringSignIn in ("high", "medium")\n'
             "| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, "
             "Location, ResultType, RiskLevelDuringSignIn\n"

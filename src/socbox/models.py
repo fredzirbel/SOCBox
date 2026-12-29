@@ -119,6 +119,7 @@ class PageFacts:
     brand_address: str = ""
     brand_leads_title: bool = False  # the title starts with that brand, as on its own site
     asks_password: bool = False
+    asks_card: bool = False  # a field for the number of a payment card
     disguised_password: str = ""  # label of a normal text field that asks for a password
     free_host: bool = False  # anybody can publish on this host within minutes
     form_target: str = ""  # other domain that a password form sends to
@@ -178,5 +179,6 @@ class ScanReport:
     page_text: str = ""
     attack_type: str = ""  # type of the strongest evidence, see socbox.detectors
     reasons: list[str] = field(default_factory=list)  # all evidence, strongest first
+    indicators: list[dict] = field(default_factory=list)  # see socbox.indicators
     # What the verdict would be if no threat feed or provider knew the page
     verdict_without_feeds: str = ""

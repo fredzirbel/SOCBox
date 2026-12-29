@@ -33,7 +33,9 @@ SOC Box is an independent open-source project.
 - **Bulk Scan** (`/bulk`) - paste any text and scan all its links concurrently (up to 8 parallel workers, default 5) with progress tracking
 - **IP Enrichment** (`/tools/ip`) - one paste, concurrent reputation/geo/ASN lookups across VirusTotal, AbuseIPDB, IPinfo, and an optional local MaxMind GeoLite2 database, with copyable OSINT pivot links; sources degrade gracefully when unconfigured
 - **KQL Generator** (`/tools/kql`) - turns any indicator (IP, domain, URL, file hash, email) into ready-to-paste Microsoft Defender XDR / Sentinel Advanced Hunting queries via deterministic templates
-- **Per-Scan Hunt Queries** - every URL scan can emit KQL tailored to its findings: URL-click and email-delivery pivots, anomalous sign-in queries for phishing verdicts, and file-hash/hosting pivots for malicious downloads
+- **Answer to an Alert** - the result page says in this order: the verdict and the kind of attack, the screens, what to do next (with links to Microsoft's guidance), the indicators to block, KQL queries, and a note for the ticket that one click copies
+  - **Indicators** - every domain of the way, who got the made-up password, the file and its hash, the copied command. Known brands are left out, and on shared hosts the note says what to block instead of the domain
+  - **KQL for the kind of attack** - clicks and email delivery for every link, sign-ins, session reuse, inbox rules and MFA changes for stolen accounts, device code sign-ins, app consent, the Run dialog for ClickFix, file and process events for malware
 
 ## Quick Start
 
@@ -371,11 +373,12 @@ links also gives a 400, with the list in `links`: send the one you want.
 | `GET` | `/api/bulk/{bulk_id}` | Retrieve a cached bulk scan session |
 | `POST` | `/api/enrich/ip` | Multi-source IP enrichment (VirusTotal, AbuseIPDB, IPinfo, optional GeoLite2) |
 | `POST` | `/api/tools/kql` | Generate Defender XDR / Sentinel KQL from pasted indicators |
-| `GET` | `/api/kql/{scan_id}` | KQL hunting queries tailored to a completed scan's findings |
+| `GET` | `/api/kql/{scan_id}` | KQL hunting queries that fit the kind of attack (`?user=` fills in the affected user) |
 | `GET` | `/api/feeds/import` | Pull live malicious test URLs from URLhaus / OpenPhish |
 
-Scan results name the kind of attack in `attack_type` (`phishing`, `clickfix`, `malware`, `scam`, or
-empty) and list the evidence in `reasons`, strongest first. `final_url` is the landing page, and
+Scan results name the kind of attack in `attack_type` (`phishing`, `aitm`, `device_code`, `consent`, `clickfix`, `malware`, `scam`, or
+empty) and list the evidence in `reasons`, strongest first. `indicators` lists what to block or search
+for (`kind`, `value`, `note`), `actions` the next steps, and `ticket_note` is the plain text for the ticket. `final_url` is the landing page, and
 `screens` lists the screenshots with the action that led to each. Next to the report, `alert` holds
 the fields of the pasted alert, and `route` says "home address" or "VPN".
 
@@ -387,10 +390,10 @@ response includes the **final landing URL**. Each action accepts `{"url": ...}`
 
 | Method | Endpoint | Returns |
 |--------|----------|---------|
-| `POST` | `/api/v1/url/scan` | Full result: verdict, `attack_type`, `reasons`, `suggested_disposition`, score, `final_url`, `text`, `screenshot_url`, classifications |
+| `POST` | `/api/v1/url/scan` | Full result: verdict, `attack_type`, `reasons`, `suggested_disposition`, `indicators`, `actions`, `ticket_note`, score, `final_url`, `text`, `screenshot_url`, classifications |
 | `POST` | `/api/v1/url/text` | `{final_url, text}` - visible text of the final landing page |
 | `POST` | `/api/v1/url/screenshot` | `{final_url, screenshot_url}` |
-| `POST` | `/api/v1/url/threat-intel` | `{final_url, verdict, suggested_disposition, score, confidence, classifications}` |
+| `POST` | `/api/v1/url/threat-intel` | `{final_url, verdict, attack_type, reasons, indicators, suggested_disposition, score, confidence, classifications}` |
 | `POST` | `/api/v1/scan/{id}/disposition` | Record analyst disposition `{"disposition": "TP"\|"BTP"\|"FP", "analyst", "note"}` |
 | `POST` | `/api/v1/scan/async` | Queue a scan: `{url, callback_url?}` → `{job_id}`; POSTs the result to the callback on completion |
 | `GET`  | `/api/v1/scan/{job_id}` | Poll an async job's status/result |

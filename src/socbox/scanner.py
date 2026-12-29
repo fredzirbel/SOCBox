@@ -20,6 +20,7 @@ from socbox.analyzers.page_content import PageContentAnalyzer
 from socbox.browser import launch_browser
 from socbox.classification import classify
 from socbox.detectors import aitm, malware, oauth, phishing
+from socbox.indicators import collect
 from socbox.models import (
     AnalyzerResult,
     AnalyzerStatus,
@@ -346,6 +347,7 @@ def scan_url(
         verdict_without_feeds=own_verdict.category.value,
         attack_type=verdict.attack_type,
         reasons=verdict.reasons,
+        indicators=collect(visit, file, config),
     )
 
 

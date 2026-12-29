@@ -49,6 +49,13 @@ _FILE_LURE = re.compile(
     r"(?:document|file|pdf|invoice|fax))\b",
     re.IGNORECASE,
 )
+# "Sign in with your email provider": the one login that no other site can check
+_MAIL_LOGIN = re.compile(
+    r"\b(?:sign|log)[ -]?in (?:with|using) your e-?mail provider\b"
+    r"|\bselect your e-?mail provider\b|\be-?mail(?: account)?(?:'s)? password\b"
+    r"|\bpassword (?:of|for|to) your (?:e-?mail|mailbox)\b",
+    re.IGNORECASE,
+)
 # A text of this length still belongs to a sign-in, not to a website that names a brand.
 _STEP_TEXT_LENGTH = 1500
 _ADDRESS = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}")
@@ -209,6 +216,19 @@ def _proof(page: PageFacts, receiver: str, config: dict[str, Any]) -> str:
                 f"for the password, but {page.host} doesn't belong to that address."
             )
 
+    if page.asks_password and _MAIL_LOGIN.search(page.text) and _FILE_LURE.search(page.text):
+        return (
+            "The page asks for the password of the visitor's mailbox to open a document. "
+            "No document service does that."
+        )
+
+    if page.brand and page.brand_leads_title and page.asks_card:
+        sign = page.address_sign or page.new_domain or (
+            f"anybody can publish a page on {page.host}" if page.free_host else ""
+        )
+        if sign:
+            return f"Fake {page.brand} page: it asks for a payment card, and {sign}."
+
     if page.disguised_password:
         label = page.disguised_password
         if "password" not in label:
@@ -239,6 +259,11 @@ def _hint(page: PageFacts, receiver: str, victim: str) -> str:
     if page.brand and page.brand_address:
         return (
             f"The page names {page.brand} and uses the name in its address, "
+            f"but {page.host} isn't a known {page.brand} address."
+        )
+    if page.brand and page.brand_leads_title and page.asks_card:
+        return (
+            f"The page presents itself as {page.brand} and asks for a payment card, "
             f"but {page.host} isn't a known {page.brand} address."
         )
     if page.brand and page.brand_leads_title and page.free_host:

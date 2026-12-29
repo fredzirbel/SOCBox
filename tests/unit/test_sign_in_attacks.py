@@ -51,6 +51,19 @@ def verdict(found: list[Evidence]) -> tuple[str, bool] | None:
     return (found[0].type, found[0].proof) if found else None
 
 
+@pytest.mark.parametrize("html, result", [
+    (f"<title>Agreement.pdf</title><p>Sign in with your email provider to view the document</p>"
+     f"{LOGIN}", ("phishing", True)),
+    (f"<title>Portal</title><p>Sign in with your email and password to view the document</p>"
+     f"{LOGIN}", None),
+    ("<title>DHL: customs fee</title><img alt=DHL><input name=cc placeholder='Card number'>",
+     ("phishing", False)),
+    ("<title>Bakery checkout</title><p>We ship with DHL</p><input autocomplete=cc-number>", None),
+])
+def test_mailbox_passwords_and_payment_cards(html, result) -> None:
+    assert verdict(judge(html)) == result
+
+
 # --- Fake sign-in pages ---------------------------------------------------------------
 
 @pytest.mark.parametrize("html", [

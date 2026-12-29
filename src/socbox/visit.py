@@ -79,7 +79,7 @@ _BUSY = re.compile(
 # What a lure wants to be clicked, and what sends a form with an account name on
 _LURE = (
     r"\b(open|view|review|read|download|continue|proceed|verify|next|sign[ -]?in|log[ -]?in"
-    r"|get started|start|copy|access|unlock|install|update|launch|show|click here|claim"
+    r"|get started|start|copy|access|unlock|install|update|launch|show|listen|play|click here|claim"
     r"|(i'?m|i am) (not a robot|human))\b"
 )
 _SUBMIT = (

@@ -36,9 +36,11 @@ from socbox.alert import clean_context, read_alert, refang, why_no_link
 from socbox.config import get_api_key, load_config
 from socbox.enrich import enrich_ips
 from socbox.feeds.virustotal import scanned_engine_total
+from socbox.indicators import host_of
 from socbox.models import ScanReport
 from socbox.netguard import target_block_reason
 from socbox.scanner import scan_url, shutdown_browser
+from socbox.web import ticket
 from socbox.web.auth import (
     SecurityHeadersMiddleware,
     build_csp,
@@ -46,7 +48,8 @@ from socbox.web.auth import (
     verify_auth_or_exit,
 )
 from socbox.web.defang import defang as defang_url
-from socbox.web.osint import generate_osint_links, site_domain
+from socbox.web.escalation import generate_kql_queries
+from socbox.web.osint import generate_osint_links, lookup_link, site_domain
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -163,6 +166,9 @@ def _sort_by_severity(findings: list) -> list:
 
 templates.env.filters["sort_by_severity"] = _sort_by_severity
 templates.env.filters["defang"] = defang_url
+templates.env.filters["defang_indicator"] = ticket.defang_indicator
+templates.env.globals["lookup_link"] = lookup_link
+templates.env.globals["kind_names"] = ticket.KIND_NAMES
 
 
 def _filesizeformat(value: int) -> str:
@@ -359,6 +365,7 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
                 verdict_without_feeds=rd.get("verdict_without_feeds", ""),
                 attack_type=rd.get("attack_type", ""),
                 reasons=rd.get("reasons", []),
+                indicators=rd.get("indicators", []),
             )
 
             scans[entry["scan_id"]] = {
@@ -445,6 +452,16 @@ def _store_report(scan_id: str, report: ScanReport, alert: dict[str, str]) -> di
     """Add the lookups that every report needs, keep it, and return its store entry."""
     domain, ip = site_domain(report.url), _resolve_ip(report.url)
     report.resolved_ip = ip
+    host = host_of(report.url)
+    if ip and ip != host and any(
+        row["kind"] in ("domain", "host") and f".{host}".endswith("." + row["value"])
+        for row in report.indicators
+    ):
+        report.indicators.append({
+            "kind": "resolved ip", "value": ip,
+            "note": f"Address of {host}. Often shared by many sites: "
+                    "search for it, but don't block it.",
+        })
     report.osint_links = generate_osint_links(
         report.url, domain, ip, redirect_chain=report.redirect_chain,
     )
@@ -891,9 +908,9 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
     """Render the full scan report page.
 
     Supports two modes:
-      - **Streaming** (``?stream=1``): renders a skeleton page that connects
-        to the SSE endpoint and progressively fills in results.
-      - **Static** (default): renders the full results page from stored data.
+      - **Streaming** (``?stream=1``): follows the running scan over SSE and
+        then goes on to the finished page.
+      - **Static** (default): renders the finished scan.
 
     Args:
         request: The incoming HTTP request.
@@ -930,25 +947,21 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
             status_code=404,
         )
 
-    # Script-safe: this is injected into a <script> block via |safe, and the
-    # report carries attacker-controlled fields (filename, classification
-    # evidence, finding text) that could otherwise break out with </script>.
-    report_json = _json_script_safe(_report_to_copydata(entry))
-
-    # Render-ready analyzer rows (merged with contributions, sorted by impact)
-    analyzer_rows, max_contrib = _analyzer_rows(entry["report"])
+    analyzer_rows = _analyzer_rows(entry["report"])
 
     return templates.TemplateResponse(
         request,
         "results.html",
         {
             "streaming": False,
-            "report_json": report_json,
             "bulk_id": bulk_id,
             "breakdown": entry["report"].score_breakdown or {},
             "analyzer_rows": analyzer_rows,
-            "max_contrib": max_contrib,
+            "headline": ticket.headline(entry["report"]),
+            "why": ticket.why(entry["report"]),
+            "queries": generate_kql_queries(entry["report"], entry.get("alert")),
             **entry,
+            **_advice(entry, str(request.base_url)),
         },
     )
 
@@ -1046,13 +1059,29 @@ async def hash_lookup(request: Request) -> JSONResponse:
 # ---------------------------------------------------------------------------
 
 
-def _serialize_report(entry: dict[str, Any]) -> dict[str, Any]:
+def _advice(entry: dict[str, Any], base: str) -> dict[str, Any]:
+    """Return what the analyst can do with the result: next steps and the ticket note.
+
+    *base* is the address of SOC Box as the client sees it, for links.
+    """
+    report, alert = entry["report"], entry.get("alert") or {}
+    return {
+        "alert": alert,
+        "actions": ticket.actions(report),
+        "ticket_note": ticket.note(
+            report, alert, generate_kql_queries(report, alert), entry.get("disposition"), base,
+        ),
+    }
+
+
+def _serialize_report(entry: dict[str, Any], base: str = "") -> dict[str, Any]:
     """Convert a scan store entry to a JSON-safe dict with defanged URLs.
 
     Shared by the REST API endpoints to avoid duplicating serialisation logic.
 
     Args:
         entry: A scan store entry dict containing the ScanReport.
+        base: The address of SOC Box as the client sees it.
 
     Returns:
         JSON-serialisable dict with enum values as strings and defanged URLs.
@@ -1076,17 +1105,19 @@ def _serialize_report(entry: dict[str, Any]) -> dict[str, Any]:
         "alert": entry.get("alert") or {},
         "route": entry.get("route", ""),
         "report": report_dict,
+        **_advice(entry, base),
     }
 
 
 @app.get("/api/results/{scan_id}")
-async def api_results(scan_id: str) -> JSONResponse:
+async def api_results(request: Request, scan_id: str) -> JSONResponse:
     """Return completed scan results as structured JSON.
 
     Intended for SOAR playbooks, automation scripts, and the bulk scan
     "Copy All Reports" feature. Includes defanged URLs for safe sharing.
 
     Args:
+        request: The incoming HTTP request.
         scan_id: The unique scan identifier.
 
     Returns:
@@ -1100,7 +1131,7 @@ async def api_results(scan_id: str) -> JSONResponse:
             status_code=404,
         )
 
-    return JSONResponse(_serialize_report(entry))
+    return JSONResponse(_serialize_report(entry, str(request.base_url)))
 
 
 @app.post("/api/scan/sync")
@@ -1134,7 +1165,7 @@ async def api_scan_sync(request: Request) -> JSONResponse:
             status_code=500,
         )
 
-    return JSONResponse(_serialize_report(entry))
+    return JSONResponse(_serialize_report(entry, str(request.base_url)))
 
 
 # ---------------------------------------------------------------------------
@@ -1152,7 +1183,7 @@ _SUGGESTED_DISPOSITION = {
 }
 
 
-def _report_to_tap(entry: dict, scan_id: str) -> dict[str, Any]:
+def _report_to_tap(entry: dict, scan_id: str, base: str = "") -> dict[str, Any]:
     """Serialize a scan entry into the TAP contract (final_url guaranteed)."""
     report = entry["report"]
     screenshot_filename = Path(report.screenshot_path).name if report.screenshot_path else ""
@@ -1179,6 +1210,8 @@ def _report_to_tap(entry: dict, scan_id: str) -> dict[str, Any]:
         "recommendation": report.recommendation,
         "attack_type": report.attack_type,
         "reasons": report.reasons,
+        "indicators": report.indicators,
+        **_advice(entry, base),
     }
 
 
@@ -1201,7 +1234,7 @@ async def v1_url_scan(request: Request) -> JSONResponse:
     scan_id, entry = await _v1_resolve(request)
     if not entry:
         return JSONResponse({"error": "URL or scan_id required"}, status_code=400)
-    return JSONResponse(_report_to_tap(entry, scan_id))
+    return JSONResponse(_report_to_tap(entry, scan_id, str(request.base_url)))
 
 
 @app.post("/api/v1/url/text")
@@ -1210,7 +1243,7 @@ async def v1_url_text(request: Request) -> JSONResponse:
     scan_id, entry = await _v1_resolve(request)
     if not entry:
         return JSONResponse({"error": "URL or scan_id required"}, status_code=400)
-    tap = _report_to_tap(entry, scan_id)
+    tap = _report_to_tap(entry, scan_id, str(request.base_url))
     return JSONResponse({"scan_id": scan_id, "final_url": tap["final_url"], "text": tap["text"]})
 
 
@@ -1220,7 +1253,7 @@ async def v1_url_screenshot(request: Request) -> JSONResponse:
     scan_id, entry = await _v1_resolve(request)
     if not entry:
         return JSONResponse({"error": "URL or scan_id required"}, status_code=400)
-    tap = _report_to_tap(entry, scan_id)
+    tap = _report_to_tap(entry, scan_id, str(request.base_url))
     return JSONResponse({
         "scan_id": scan_id, "final_url": tap["final_url"], "screenshot_url": tap["screenshot_url"],
     })
@@ -1232,10 +1265,10 @@ async def v1_url_threat_intel(request: Request) -> JSONResponse:
     scan_id, entry = await _v1_resolve(request)
     if not entry:
         return JSONResponse({"error": "URL or scan_id required"}, status_code=400)
-    tap = _report_to_tap(entry, scan_id)
+    tap = _report_to_tap(entry, scan_id, str(request.base_url))
     return JSONResponse({k: tap[k] for k in (
         "scan_id", "final_url", "verdict", "suggested_disposition",
-        "score", "confidence", "classifications",
+        "score", "confidence", "classifications", "attack_type", "reasons", "indicators",
     )})
 
 
@@ -1272,7 +1305,10 @@ async def v1_set_disposition(scan_id: str, request: Request) -> JSONResponse:
         store.save_entries(_serialize_scans())
         store.set_disposition(scan_id, disp, analyst, note, at)
 
-    return JSONResponse({"scan_id": scan_id, "disposition": disp_obj})
+    answer = {"scan_id": scan_id, "disposition": disp_obj}
+    if entry is not None:
+        answer["ticket_note"] = _advice(entry, str(request.base_url))["ticket_note"]
+    return JSONResponse(answer)
 
 
 # ---------------------------------------------------------------------------
@@ -1348,7 +1384,7 @@ async def v1_scan_async(request: Request) -> JSONResponse:
 
 
 @app.get("/api/v1/scan/{job_id}")
-async def v1_scan_job(job_id: str) -> JSONResponse:
+async def v1_scan_job(request: Request, job_id: str) -> JSONResponse:
     """Poll an async job; also resolves a completed scan_id directly."""
     with _jobs_lock:
         job = _jobs.get(job_id)
@@ -1359,28 +1395,18 @@ async def v1_scan_job(job_id: str) -> JSONResponse:
     if entry:
         return JSONResponse({
             "job_id": job_id, "status": "done", "scan_id": job_id,
-            "result": _report_to_tap(entry, job_id),
+            "result": _report_to_tap(entry, job_id, str(request.base_url)),
         })
     return JSONResponse({"error": "job not found"}, status_code=404)
-
-
-# ---------------------------------------------------------------------------
-# Report data helper (for Copy Report feature)
-# ---------------------------------------------------------------------------
 
 
 _THREAT_FEED_NAME = "Threat Feed Integration"
 
 
-def _analyzer_rows(report: Any) -> tuple[list[dict[str, Any]], float]:
-    """Merge analyzer results with their score contributions, sorted by impact.
+def _analyzer_rows(report: Any) -> list[dict[str, Any]]:
+    """Return the checks with the points that they added to the score, most points first.
 
-    Produces render-ready rows for the static results template (the streaming
-    path does the equivalent in JS). The Threat Feed analyzer's contribution is
-    its separately-blended value, not an averaged-peer score.
-
-    Returns:
-        (rows sorted by contribution desc with None last, max contribution).
+    The points of the threat feeds are blended in separately, see ``socbox.scoring``.
     """
     bd = report.score_breakdown or {}
     contrib_by_name = {a["name"]: a["contribution"] for a in bd.get("analyzers", [])}
@@ -1388,108 +1414,38 @@ def _analyzer_rows(report: Any) -> tuple[list[dict[str, Any]], float]:
 
     rows: list[dict[str, Any]] = []
     for ar in report.analyzer_results:
-        is_feed = ar.analyzer_name == _THREAT_FEED_NAME
-        contribution = feed_contrib if is_feed else contrib_by_name.get(ar.analyzer_name)
+        contribution = (
+            feed_contrib if ar.analyzer_name == _THREAT_FEED_NAME
+            else contrib_by_name.get(ar.analyzer_name)
+        )
         rows.append({
             "name": ar.analyzer_name,
             "status": ar.status.value,
             "findings": ar.findings,
             "error_message": ar.error_message,
-            "raw_score": ar.score,
-            "max_weight": ar.max_weight,
             "contribution": contribution,
-            "is_feed": is_feed,
         })
 
     rows.sort(key=lambda r: (r["contribution"] is None, -(r["contribution"] or 0.0)))
-    max_contrib = max(
-        [r["contribution"] for r in rows if r["contribution"] is not None] or [0.0]
-    )
-    return rows, max_contrib
-
-
-def _report_to_copydata(entry: dict[str, Any]) -> dict[str, Any]:
-    """Build a JSON-safe dict of report data for the Copy Report feature.
-
-    Pre-serialises findings, feeds, and file download info for safe
-    embedding as a JSON blob in the template ``<script>`` tag.
-
-    Args:
-        entry: A scan store entry dict.
-
-    Returns:
-        Dict suitable for JSON serialisation and clipboard text construction.
-    """
-    report = entry["report"]
-
-    findings = []
-    for ar in report.analyzer_results:
-        if ar.status.value == "COMPLETED":
-            for f in ar.findings:
-                findings.append({
-                    "severity": f.severity,
-                    "description": f.description,
-                    "score": f.score_contribution,
-                })
-
-    feed_data = []
-    for fr in report.feed_results:
-        feed_data.append({
-            "feed_name": fr.feed_name,
-            "matched": fr.matched,
-            "details": fr.details,
-        })
-
-    file_dl = None
-    if report.file_download and report.file_download.detected:
-        file_dl = {
-            "filename": report.file_download.filename,
-            "sha256": report.file_download.sha256,
-            "vt_detections": report.file_download.vt_detections,
-            "vt_total_engines": report.file_download.vt_total_engines,
-            "popular_threat_label": report.file_download.popular_threat_label,
-        }
-
-    return {
-        "url": report.url,
-        "defanged_url": defang_url(report.url),
-        "risk_category": report.risk_category.value,
-        "confidence": report.confidence,
-        "timestamp": report.timestamp,
-        "ip": entry.get("ip", ""),
-        "domain": entry.get("domain", ""),
-        "recommendation": report.recommendation,
-        "redirect_chain": report.redirect_chain,
-        "feed_results": feed_data,
-        "findings": findings,
-        "file_download": file_dl,
-        "threat_classifications": [asdict(c) for c in report.threat_classifications],
-    }
+    return rows
 
 
 # ---------------------------------------------------------------------------
-# KQL hunting queries (verdict/artifact-aware, auto-generated)
+# KQL hunting queries of a scan
 # ---------------------------------------------------------------------------
 
 
 @app.get("/api/kql/{scan_id}")
-async def api_kql(scan_id: str) -> JSONResponse:
-    """Return verdict- and artifact-aware KQL hunting queries for a scan.
-
-    The query set is chosen from the scan's verdict + artifacts: phishing
-    URLs get URL-click / email / sign-in queries; file downloads get endpoint
-    (Device*) queries pivoting on the file hash/name + hosting domain/IP, plus
-    the delivery queries. The escalation write-up is produced by the SOC's
-    separate investigative agent, not here.
+async def api_kql(scan_id: str, user: str | None = None) -> JSONResponse:
+    """Return the hunting queries that fit the kind of attack and its indicators.
 
     Args:
         scan_id: The unique scan identifier.
+        user: The affected user instead of the one from the alert, "" for all who clicked.
 
     Returns:
         JSON with ``kql_queries`` (list of ready-to-paste KQL queries).
     """
-    from socbox.web.escalation import generate_kql_queries
-
     with _scans_lock:
         entry = _scans.get(scan_id)
     if entry is None:
@@ -1497,19 +1453,8 @@ async def api_kql(scan_id: str) -> JSONResponse:
             {"error": "Scan not found", "scan_id": scan_id},
             status_code=404,
         )
-
-    report = entry["report"]
-    file_dl = report.file_download
-    kql_queries = generate_kql_queries(
-        domain=entry.get("domain", ""),
-        url=report.url,
-        landing_domain=site_domain(report.final_url),
-        category=report.risk_category.value,
-        file_download=asdict(file_dl) if file_dl else None,
-        resolved_ip=entry.get("ip", ""),
-    )
-
-    return JSONResponse({"kql_queries": kql_queries})
+    queries = generate_kql_queries(entry["report"], entry.get("alert"), user and user[:320])
+    return JSONResponse({"kql_queries": queries})
 
 
 # ---------------------------------------------------------------------------

@@ -72,6 +72,9 @@ _IDENTITY_LINK = re.compile(
 # A page around a code. An article with an example code is longer.
 _SHORT_TEXT_LENGTH = 2000
 _USER_CODE = re.compile(r"[A-Z0-9]{8,9}|[A-Z0-9]{4}[- ][A-Z0-9]{4}")
+_CARD_FIELD = re.compile(
+    r"cc-?num|card[ _-]?(?:num|no\b)|credit[ _-]?card|\bcvv\b|\bcvc\b", re.IGNORECASE,
+)
 _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}")
 # An address in a script that lets a page write straight into somebody's chat
 _CHAT_BOT = re.compile(
@@ -155,6 +158,9 @@ class PageContentAnalyzer(VisitAnalyzer):
         if not facts.asks_password:
             facts.disguised_password = self._disguised_password(soup)
             facts.asks_password = bool(facts.disguised_password)
+        facts.asks_card = any(_CARD_FIELD.search(
+            " ".join(str(i.get(a) or "") for a in ("name", "id", "autocomplete", "placeholder"))
+        ) for i in soup.find_all("input"))
         facts.free_host = on_free_host(hostname, config)
         facts.form_target = self._foreign_form_target(soup, hostname, password_only=True)
         if not owned_by_brand(hostname, config):

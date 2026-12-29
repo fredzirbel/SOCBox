@@ -9,7 +9,9 @@ from tests.practice.run import grade
 def test_every_page_has_a_type_and_an_expected_answer():
     for page in PAGES.values():
         assert page["want"] in {"malicious", "flag", "clean"}
-        assert bool(page["type"]) != (page["want"] == "clean") or page["name"].startswith("m12")
+        assert bool(page["type"]) != (page["want"] == "clean") or (
+            page["name"][:3] in ("m12", "s04")  # either type is right
+        )
 
 
 def test_pages_only_point_to_practice_hosts():
