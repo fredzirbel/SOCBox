@@ -19,6 +19,7 @@ SOC Box is an independent open-source project.
 ## Features
 
 - **URL Scanner** (`/`) - the flagship tool: detonates a suspect link across **8 security analyzers** on the URL, network, and content layers, streams results in real time over SSE, and gives a **verdict with a reason** (Malicious / Uncertain / Nothing Found / Could Not Check)
+  - **Takes what you have** - paste a link or a whole alert (text, or JSON from Defender or Sentinel). SOC Box undoes `hxxps://evil[.]com`, unpacks links wrapped by Microsoft Safe Links, Proofpoint, Barracuda, Cisco and Google without opening them, and keeps the affected user, sender, sender IP and subject with the scan. Mimecast links can't be unpacked offline
   - **In-Browser CAPTCHA Solving** - pauses on an un-automatable CAPTCHA and surfaces the live detonation browser to the analyst (CLI on-screen, or transparent self-hosted noVNC takeover in the web UI); asks once per scan, and only when the CAPTCHA hides the page
   - **One visit per scan** - the link is loaded once, in one browser window, and every check reads the recording: redirects, requests, files, copied text. Phishing pages that work only once or block scripts are seen the way a visitor sees them
   - **Walks on like a victim** - types a made-up account or clicks "View document", to reach what is behind the first page. It never types on a known brand's own site, and never presses buttons like Approve, Unsubscribe or Pay
@@ -29,7 +30,7 @@ SOC Box is an independent open-source project.
   - **OSINT Link Panel** - one-click links to VirusTotal (including redirect hops), URLScan.io, AbuseIPDB, and more
   - **Cloudflare Bypass** - navigates past Cloudflare phishing interstitials for analysis
   - **DNS-over-HTTPS Fallback** - resolves domains blocked by ISP/router DNS filters
-- **Bulk Scan** (`/bulk`) - scan many URLs concurrently (up to 8 parallel workers, default 5) with progress tracking
+- **Bulk Scan** (`/bulk`) - paste any text and scan all its links concurrently (up to 8 parallel workers, default 5) with progress tracking
 - **IP Enrichment** (`/tools/ip`) - one paste, concurrent reputation/geo/ASN lookups across VirusTotal, AbuseIPDB, IPinfo, and an optional local MaxMind GeoLite2 database, with copyable OSINT pivot links; sources degrade gracefully when unconfigured
 - **KQL Generator** (`/tools/kql`) - turns any indicator (IP, domain, URL, file hash, email) into ready-to-paste Microsoft Defender XDR / Sentinel Advanced Hunting queries via deterministic templates
 - **Per-Scan Hunt Queries** - every URL scan can emit KQL tailored to its findings: URL-click and email-delivery pivots, anomalous sign-in queries for phishing verdicts, and file-hash/hosting pivots for malicious downloads
@@ -91,6 +92,29 @@ docker run --rm -p 127.0.0.1:8080:8000 --shm-size=2g \
   -e ABUSEIPDB_API_KEY=your_key \
   ghcr.io/fredzirbel/socbox:latest
 ```
+
+### Scan through a VPN
+
+**Scan live links only on an isolated machine**, such as a virtual machine that can't reach the
+rest of your network and that you can throw away. A scan opens the page in a real browser.
+
+Without a VPN the scanned site sees your home address. To change that, name the proxy of your
+VPN in `SOCBOX_UPSTREAM_PROXY`, or in `config/local.yaml`:
+
+```yaml
+egress:
+  upstream_proxy: "socks5h://127.0.0.1:1080"   # or socks5h://user:pass@host:1080, http://host:8080
+```
+
+- The browser, all requests to the site, the certificate check, WHOIS and the DNS lookups of the
+  scanned names then take the VPN. The names are looked up over HTTPS at 1.1.1.1 or 8.8.8.8,
+  so the VPN has to let these two through. An HTTP proxy must allow CONNECT to ports 80, 443 and 43
+- **It fails closed**: if the proxy is down, the scan says so and nothing goes out
+- Private addresses stay blocked, also behind the VPN
+- Threat feeds, IP enrichment and webhooks are asked directly. They never touch the scanned site
+- The home page and each report say which way is in use: "home address" or "VPN"
+- In Docker, `127.0.0.1` is the container itself. Use `host.docker.internal` or the name of the
+  VPN container
 
 ## Analyzers
 
@@ -251,6 +275,7 @@ api_keys:
 | `suspicious_tlds` | List of TLDs | TLDs commonly used in phishing (e.g., `.xyz`, `.top`) |
 | `url_shorteners` | List of domains | Known URL shortener services |
 | `abused_hosting_domains` | List of domains | CDN/hosting platforms commonly abused for payload delivery |
+| `egress` | `upstream_proxy` | Proxy of a VPN for all scan traffic (see [Scan through a VPN](#scan-through-a-vpn)) |
 | `interaction` | `enabled`, `email`, `password`, `max_steps` | If and how far a scan walks on after the first page, and the made-up account that it types |
 | `suspicious_extensions` | List of extensions | File extensions flagged as potentially malicious |
 
@@ -261,6 +286,9 @@ SOC Box also supports command-line scanning:
 ```bash
 # Basic scan
 socbox https://example.com
+
+# A whole alert from a file. With several links in it, SOC Box lists them
+socbox - < alert.txt
 
 # Verbose output with all findings
 socbox -v https://suspicious-site.xyz
@@ -308,6 +336,10 @@ that you can throw away, not on your everyday PC. A scan opens each page in a re
 
 ## API Endpoints
 
+Every endpoint that takes a `url` accepts a defanged or wrapped link or the text of an alert too.
+If there is no web link in it, the answer is a 400 with the reason in `error`. A text with several
+links also gives a 400, with the list in `links`: send the one you want.
+
 ### Web UI
 
 | Method | Endpoint | Description |
@@ -327,6 +359,7 @@ that you can throw away, not on your everyday PC. A scan opens each page in a re
 | `POST` | `/api/scan` | Start an async scan - returns `{"scan_id": "..."}` for SSE streaming |
 | `POST` | `/api/scan/sync` | Run a synchronous scan - blocks and returns complete JSON results |
 | `GET` | `/api/results/{scan_id}` | Retrieve completed scan results as JSON (includes defanged URLs) |
+| `POST` | `/api/alert` | List the links, user, sender, sender IP and subject of `{"text": "..."}` without scanning |
 | `POST` | `/api/hash-lookup` | Manual SHA-256 hash lookup via VirusTotal |
 | `POST` | `/api/bulk` | Create or update a bulk scan session |
 | `GET` | `/api/bulk/{bulk_id}` | Retrieve a cached bulk scan session |
@@ -337,7 +370,8 @@ that you can throw away, not on your everyday PC. A scan opens each page in a re
 
 Scan results name the kind of attack in `attack_type` (`phishing`, `clickfix`, `malware`, `scam`, or
 empty) and list the evidence in `reasons`, strongest first. `final_url` is the landing page, and
-`screens` lists the screenshots with the action that led to each.
+`screens` lists the screenshots with the action that led to each. Next to the report, `alert` holds
+the fields of the pasted alert, and `route` says "home address" or "VPN".
 
 ### v1 TAP API (agent / SOAR)
 

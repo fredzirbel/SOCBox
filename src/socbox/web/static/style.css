@@ -80,6 +80,10 @@
     padding: 0;
 }
 
+/* The glow behind the headline is a scroll bar too wide. Both are needed: a browser
+   applies the setting of only one of them to the window itself. */
+html, body { overflow-x: clip; }
+
 body {
     font-family: var(--font-body);
     background: var(--bg);
@@ -237,7 +241,7 @@ a:hover { color: var(--accent-hover); }
 .hero::before {
     content: "";
     position: absolute;
-    inset: -2rem -50vw 0;
+    inset: -2rem calc(50% - 50vw) 0;  /* as wide as the window */
     background: var(--hero-glow);
     pointer-events: none;
     z-index: -1;
@@ -284,6 +288,48 @@ a:hover { color: var(--accent-hover); }
     border-color: var(--accent);
     box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.18);
 }
+
+textarea.url-input {
+    font-family: inherit;
+    line-height: 1.4;
+    resize: none;
+    min-width: 0;
+}
+.scan-form .btn { align-self: flex-start; }
+
+.hero .scan-note, .scan-note {
+    margin: 0.75rem 0 0;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}
+.hero .scan-error {
+    margin: 1rem auto 0;
+    max-width: 640px;
+    color: var(--red);
+    overflow-wrap: anywhere;
+}
+
+/* The links of a pasted alert */
+.link-choice { max-width: 760px; margin: 1.5rem auto 0; text-align: left; }
+.link-choice ul { list-style: none; margin: 0.75rem 0; max-height: 50vh; overflow-y: auto; }
+.link-choice li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--border);
+}
+.link-text { min-width: 0; overflow-wrap: anywhere; }
+.link-text small { display: block; color: var(--text-muted); }
+.link-choice > .btn { margin-top: 0.75rem; }
+
+/* What is known about a scanned link: the alert's fields and the way out */
+.scan-input { margin: 0 0 1.25rem; font-size: 0.88rem; }
+.scan-input > div { display: flex; gap: 0.75rem; }
+.scan-input dt { flex: 0 0 9rem; color: var(--text-muted); }
+.scan-input dd { min-width: 0; overflow-wrap: anywhere; }
 
 /* ---- Buttons ---- */
 

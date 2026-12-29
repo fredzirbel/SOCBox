@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -115,3 +116,21 @@ def test_a_name_that_the_network_blocks_is_looked_up_over_https(monkeypatch) -> 
     monkeypatch.setattr(socket, "getaddrinfo", fails)
     monkeypatch.setattr(egress, "resolve_via_doh", lambda host: "203.0.114.9")
     assert egress.allowed_address("phish.test") == "203.0.114.9"
+
+
+def test_a_site_cannot_hold_a_connection_that_the_client_left(monkeypatch) -> None:
+    monkeypatch.setattr(egress, "_LAST_ANSWER_TIMEOUT", 0.2)
+    egress.configure({"ssrf": {"allowlist": ["127.0.0.1"]}})
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        client = egress.TunnelSocket()
+        client.connect(silent.getsockname())
+        site, _ = silent.accept()
+        client.close()
+        site.settimeout(5)
+        with site:
+            assert site.recv(1) == b""  # the client's end
+            deadline = time.monotonic() + 5
+            while egress._connections and time.monotonic() < deadline:
+                time.sleep(0.05)
+    egress.configure({})
+    assert not egress._connections

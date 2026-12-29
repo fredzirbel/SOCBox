@@ -7,11 +7,11 @@
 {% block content %}
 <section class="hero">
     <h1>Bulk Scan</h1>
-    <p>Paste multiple URLs (one per line) to scan them sequentially.</p>
+    <p>Paste links, or any text that holds some. SOC Box scans up to {{ max_concurrent }} at the same time.</p>
 
     <div class="bulk-form">
         <textarea id="bulk-urls" class="bulk-textarea" rows="6"
-            placeholder="https://example1.com&#10;https://example2.com&#10;https://example3.com"></textarea>
+            aria-label="Links or alerts" placeholder="https://example1.com&#10;hxxps://example2[.]com&#10;or a whole alert"></textarea>
 
         <div class="feed-import">
             <select id="feed-source" class="feed-input" aria-label="Feed source">
@@ -31,6 +31,8 @@
         <button type="button" class="btn btn-primary" id="bulk-start" onclick="startBulkScan()">
             Start Bulk Scan
         </button>
+        <p class="scan-error" id="bulk-error" role="alert" hidden></p>
+        <p class="scan-note">Links are opened from: <strong>{{ route }}</strong></p>
     </div>
 </section>
 
@@ -66,6 +68,7 @@
     "use strict";
 
     var bulkQueue = [];
+    var bulkAlert = null;  /* affected user, sender, ... of the pasted alert */
     var bulkResults = [];
     var bulkIndex = 0;
     var bulkId = "";
@@ -79,33 +82,11 @@
     }
 
     function defang(url) {
-        if (!url) return "";
-        var s = url;
-        s = s.replace(/^https:\/\//i, "hxxps://");
-        s = s.replace(/^http:\/\//i, "hxxp://");
-        s = s.replace(/^ftp:\/\//i, "fxp://");
-        var match = s.match(/^(hxxps?:\/\/|fxp:\/\/)/i);
-        if (match) {
-            var after = s.substring(match[0].length);
-            var slashIdx = after.indexOf("/");
-            if (slashIdx === -1) {
-                s = match[0] + after.replace(/\./g, "[.]");
-            } else {
-                var domain = after.substring(0, slashIdx);
-                var path = after.substring(slashIdx);
-                s = match[0] + domain.replace(/\./g, "[.]") + path;
-            }
-        } else {
-            var slashIdx = s.indexOf("/");
-            if (slashIdx === -1) {
-                s = s.replace(/\./g, "[.]");
-            } else {
-                var domain = s.substring(0, slashIdx);
-                var path = s.substring(slashIdx);
-                s = domain.replace(/\./g, "[.]") + path;
-            }
-        }
-        return s;
+        /* Same as defang.py: only the dots of the host, and none twice. */
+        var parts = (url || "")
+            .replace(/^http(s?):\/\//i, "hxxp$1://")
+            .match(/^([a-z]+:\/\/)?([^\/?#]*)([\s\S]*)$/i);
+        return (parts[1] || "") + parts[2].replace(/\[?\.\]?/g, "[.]") + parts[3];
     }
 
     function generateId() {
@@ -219,7 +200,7 @@
         fetch("/api/scan", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({url: url, human_present: true}),
+            body: JSON.stringify({url: url, alert: bulkAlert, human_present: true}),
         })
         .then(function (r) { return r.json(); })
         .then(function (data) {
@@ -295,7 +276,18 @@
             setTimeout(function () { attemptScan(i); }, 1200);
             return;
         }
+        giveUp(i);
+    }
+
+    function giveUp(i, reason) {
         updateRow(i, "error", null, null, null);
+        var tr = document.getElementById("bulk-row-" + i);
+        if (tr && reason) {
+            var note = document.createElement("div");
+            note.className = "scan-note";
+            note.textContent = reason;
+            tr.children[1].appendChild(note);
+        }
         bulkResults[i] = {error: true};
         updateProgress();
         onScanDone();
@@ -309,12 +301,15 @@
         fetch("/api/scan", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({url: url}),
+            body: JSON.stringify({url: url, alert: bulkAlert}),
         })
-        .then(function (r) { return r.json(); })
+        .then(function (r) {
+            return r.json().then(function (data) { data.refused = r.status === 400; return data; });
+        })
         .then(function (data) {
             if (!data.scan_id) {
-                handleScanFailure(i);
+                /* A refused link, such as a private address, stays refused. */
+                if (data.refused) giveUp(i, data.error); else handleScanFailure(i);
                 return;
             }
 
@@ -438,16 +433,36 @@
             }
         } catch (e) {}
 
-        var urls = text.split("\n")
-            .map(function (u) { return u.trim(); })
-            .filter(function (u) { return u.length > 0; });
+        var error = document.getElementById("bulk-error");
+        error.hidden = true;
+        function refuse(message) { error.textContent = message; error.hidden = false; }
 
-        if (urls.length === 0) return;
-        if (urls.length > 50) {
-            alert("Maximum 50 URLs per batch.");
-            return;
-        }
+        document.getElementById("bulk-start").disabled = true;
+        fetch("/api/alert", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({text: text}),
+        })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+            document.getElementById("bulk-start").disabled = false;
+            if (!data.links) { refuse(data.error || "The text could not be read."); return; }
+            if (data.links.length > 50) {
+                refuse("The text holds " + data.links.length + " links. A batch can have 50.");
+                return;
+            }
+            startBatch(data);
+        })
+        .catch(function (e) {
+            document.getElementById("bulk-start").disabled = false;
+            refuse("SOC Box doesn't answer: " + e.message);
+        });
+    };
 
+    function startBatch(data) {
+        /* The links as they were pasted, so that the report can say what was unpacked. */
+        var urls = data.links.map(function (link) { return link.pasted; });
+        bulkAlert = data.alert;
         bulkQueue = urls;
         bulkResults = new Array(urls.length).fill(null);
         bulkIndex = 0;
@@ -465,7 +480,9 @@
             tr.id = "bulk-row-" + i;
             tr.innerHTML =
                 '<td>' + (i + 1) + '</td>' +
-                '<td class="url-cell">' + esc(defang(url)) + '</td>' +
+                '<td class="url-cell">' + esc(data.links[i].defanged) +
+                (data.links[i].unpacked ? '<div class="scan-note">Unpacked from ' +
+                    esc(data.links[i].unpacked) + '</div>' : '') + '</td>' +
                 '<td><span class="badge badge-status-skipped">Queued</span></td>' +
                 '<td>--</td><td>--</td><td></td>';
             tbody.appendChild(tr);
@@ -480,7 +497,14 @@
         saveBulkSession();
 
         launchNextScans();
-    };
+    }
+
+    /* A text with several links, sent over from the home page */
+    try {
+        var sent = sessionStorage.getItem("socbox-bulk");
+        sessionStorage.removeItem("socbox-bulk");
+        if (sent) document.getElementById("bulk-urls").value = sent;
+    } catch (e) {}
 
     /* ---------------------------------------------------------------
      * Restore a cached bulk session when the page loads with ?id=

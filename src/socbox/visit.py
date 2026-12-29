@@ -313,7 +313,7 @@ def _why_unseen(visit: Visit) -> str:
     host = urlparse(visit.landing_url).hostname or ""
     if egress.is_private(host):
         return f"The site leads to a private address ({host}). SOC Box doesn't open those."
-    return "The page could not be opened."
+    return f"The page could not be opened{' through the VPN' if egress.through_vpn() else ''}."
 
 
 # There is one display for the live viewer, so analysts solve one CAPTCHA at a time.
@@ -850,6 +850,10 @@ def is_file(content_type: str) -> bool:
 
 def _load_without_browser(visit: Visit, config: dict[str, Any]) -> None:
     """Get the raw page or file, so that a scan without a browser sees at least that."""
+    visit.problem = (
+        "SOC Box could not start its browser, so nobody saw the page the way a visitor does. "
+        "This is a problem of SOC Box, not of the site."
+    )
     settings = config.get("requests", {})
     session = requests.Session()
     session.max_redirects = settings.get("max_redirects", 10)
@@ -887,5 +891,6 @@ def _load_without_browser(visit: Visit, config: dict[str, Any]) -> None:
             ))
     except Exception as exc:
         logger.warning("Loading %s failed: %s", visit.url, exc)
-    if not visit.screens:
+    host = urlparse(visit.landing_url).hostname or ""
+    if visit.downloads or (not visit.screens and egress.is_private(host)):
         visit.problem = _why_unseen(visit)

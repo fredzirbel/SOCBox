@@ -201,6 +201,11 @@ def scan_url(
         emit("analyzer", {"result": {**asdict(result), "status": result.status.value}})
 
     visit = Visit(url, problem="The page was not opened (passive scan).")
+    skipped = "Skipped (passive-only mode: network/browser analyzers disabled)"
+    if not passive_only and (problem := egress.vpn_problem()):
+        # Better no scan than one from the home address.
+        passive_only = True
+        visit.problem, skipped = problem, "Skipped: the VPN proxy doesn't answer"
     active = [cls for cls in ADDRESS_ANALYZERS if not passive_only or cls.name == _PASSIVE]
     with concurrent.futures.ThreadPoolExecutor(2 * len(ADDRESS_ANALYZERS)) as pool:
         def job(cls: Any, address: str) -> tuple[Any, AnalyzerResult]:
@@ -265,12 +270,13 @@ def scan_url(
     results += [
         AnalyzerResult(
             cls.name, AnalyzerStatus.SKIPPED, 0.0, _weight(cls, config),
-            error_message="Skipped (passive-only mode: network/browser analyzers disabled)",
+            error_message=skipped,
         )
         for cls in [*ADDRESS_ANALYZERS, *VISIT_ANALYZERS] if cls.name not in ran
     ]
 
-    landing = pages[visit.landing] if pages else PageFacts(problem=visit.problem)
+    landing = pages[visit.landing] if pages else PageFacts()
+    landing.problem = landing.problem or visit.problem
     evidence = [
         *phishing.detect(visit, pages, config),
         *malware.detect(visit, pages, config),

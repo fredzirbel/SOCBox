@@ -90,6 +90,14 @@ ssrf:
   block_private: true
   allowlist: []   # hostnames exempted (e.g. sanctioned internal test rigs)
 
+# The way out for scans. Empty = this computer's own connection, so the scanned
+# site sees your home address. With the proxy of a VPN here, everything that a scan
+# sends to the site and all lookups of its name take the VPN. If the VPN is down,
+# the scan says so and nothing goes out. Also: env SOCBOX_UPSTREAM_PROXY.
+# Threat feeds (VirusTotal, ...) are asked directly, they never touch the site.
+egress:
+  upstream_proxy: ""   # socks5h://127.0.0.1:1080, socks5h://user:pass@host:1080 or http://host:8080
+
 # ── Rate limiting ────────────────────────────────────────────────────────────
 ratelimit:
   scan_per_minute: 30   # per service-token / client IP

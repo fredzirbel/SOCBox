@@ -21,6 +21,7 @@
     <div class="score-label" id="score-label">Scanning&hellip;</div>
     <div class="score-url" id="score-url"></div>
 </section>
+{% include "_input.html" %}
 
 <!-- Live CAPTCHA solver (noVNC). Shown only when a scan hits an un-automatable
      CAPTCHA and an analyst is present; the embedded view is the real detonation
@@ -907,6 +908,7 @@
         <span class="score-url-fanged">{{ r.url }}</span>
     </div>
 </section>
+{% include "_input.html" %}
 
 <!-- The reason for the verdict -->
 {% if r.recommendation %}
