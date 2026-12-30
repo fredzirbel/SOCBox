@@ -40,7 +40,8 @@ from socbox.indicators import host_of
 from socbox.models import RiskCategory, ScanReport
 from socbox.netguard import target_block_reason
 from socbox.scanner import scan_url, shutdown_browser
-from socbox.web import ticket
+from socbox.visit import way_from
+from socbox.web import writeup
 from socbox.web.auth import (
     SameOriginMiddleware,
     SecurityHeadersMiddleware,
@@ -133,18 +134,13 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 def _static_version() -> str:
     """Cache-busting token for static assets.
 
-    Returns the latest mtime of the CSS/JS bundles, appended to their URLs as
+    Returns the latest mtime of the CSS and JS files, appended to their URLs as
     ``?v=``. It changes whenever those files change (and on each image
     rebuild), so browsers fetch fresh assets instead of serving a stale cached
     stylesheet after a redesign.
     """
-    static_dir = _WEB_DIR / "static"
-    latest = 0.0
-    for name in ("style.css", "theme.js"):
-        path = static_dir / name
-        if path.exists():
-            latest = max(latest, path.stat().st_mtime)
-    return str(int(latest))
+    files = (_WEB_DIR / "static").glob("*.*")
+    return str(int(max(path.stat().st_mtime for path in files)))
 
 
 templates.env.globals["static_v"] = _static_version()
@@ -171,9 +167,9 @@ def _sort_by_severity(findings: list) -> list:
 
 templates.env.filters["sort_by_severity"] = _sort_by_severity
 templates.env.filters["defang"] = defang_url
-templates.env.filters["defang_indicator"] = ticket.defang_indicator
+templates.env.filters["defang_indicator"] = writeup.defang_indicator
 templates.env.globals["lookup_link"] = lookup_link
-templates.env.globals["kind_names"] = ticket.KIND_NAMES
+templates.env.globals["kind_names"] = writeup.KIND_NAMES
 
 
 def _filesizeformat(value: int) -> str:
@@ -253,32 +249,29 @@ logger = logging.getLogger(__name__)
 
 
 def _serialize_scans() -> list[dict]:
-    """Convert the in-memory scan store to JSON-serialisable dicts.
-
-    Returns:
-        List of scan entry dicts with all dataclass fields flattened.
-    """
-
-    entries = []
+    """Convert the in-memory scan store to JSON-serialisable dicts."""
     with _scans_lock:
-        scan_entries = list(_scans.values())
+        entries = list(_scans.values())
+    return [_serialize_scan(entry) for entry in entries]
 
-    for entry in scan_entries:
-        d = {
-            "scan_id": entry["scan_id"],
-            "domain": entry["domain"],
-            "ip": entry["ip"],
-            "disposition": entry.get("disposition"),
-            "alert": entry.get("alert") or {},
-            "route": entry.get("route", ""),
-            "report": asdict(entry["report"]),
-        }
-        # Store enum values as strings for JSON
-        d["report"]["risk_category"] = entry["report"].risk_category.value
-        for ar in d["report"]["analyzer_results"]:
-            ar["status"] = ar["status"].value if hasattr(ar["status"], "value") else ar["status"]
-        entries.append(d)
-    return entries
+
+def _serialize_scan(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return a scan entry with all dataclass fields flattened, for the disk."""
+    d = {
+        "scan_id": entry["scan_id"],
+        "domain": entry["domain"],
+        "ip": entry["ip"],
+        "disposition": entry.get("disposition"),
+        "answers": entry.get("answers") or {},
+        "alert": entry.get("alert") or {},
+        "route": entry.get("route", ""),
+        "report": asdict(entry["report"]),
+    }
+    # Store enum values as strings for JSON
+    d["report"]["risk_category"] = entry["report"].risk_category.value
+    for ar in d["report"]["analyzer_results"]:
+        ar["status"] = ar["status"].value if hasattr(ar["status"], "value") else ar["status"]
+    return d
 
 
 def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
@@ -316,12 +309,13 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
 
             analyzer_results = []
             for ar in rd.get("analyzer_results", []):
-                findings = [Finding(**f) for f in ar.get("findings", [])]
+                findings = [
+                    Finding(f["description"], f["severity"], f.get("sign", ""))
+                    for f in ar.get("findings", [])
+                ]
                 analyzer_results.append(AnalyzerResult(
                     analyzer_name=ar["analyzer_name"],
                     status=_as_map.get(ar["status"], AnalyzerStatus.COMPLETED),
-                    score=ar["score"],
-                    max_weight=ar["max_weight"],
                     findings=findings,
                     error_message=ar.get("error_message", ""),
                 ))
@@ -333,6 +327,7 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
                     details=fr.get("details", ""),
                     raw_response=fr.get("raw_response", {}),
                     display_order=fr.get("display_order", 99),
+                    answered=fr.get("answered", True),
                 )
                 for fr in rd.get("feed_results", [])
             ]
@@ -359,6 +354,7 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
                 analyzer_results=analyzer_results,
                 feed_results=feed_results,
                 redirect_chain=rd.get("redirect_chain", []),
+                path=rd["path"] if "path" in rd else _old_path(rd),
                 recommendation=rd.get("recommendation", ""),
                 timestamp=rd.get("timestamp", ""),
                 screenshot_path=rd.get("screenshot_path", ""),
@@ -383,6 +379,7 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
                 "domain": entry.get("domain", ""),
                 "ip": entry.get("ip", ""),
                 "disposition": entry.get("disposition"),
+                "answers": entry.get("answers") or {},
                 "alert": entry.get("alert") or {},
                 "route": entry.get("route", ""),
             }
@@ -391,6 +388,14 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
             continue
 
     return scans
+
+
+def _old_path(report: dict[str, Any]) -> list[dict[str, str]]:
+    """Return the pages on the way for a report from before SOC Box kept them."""
+    return way_from(report["url"], [
+        *((hop, "Redirect") for hop in report.get("redirect_chain", [])),
+        *((s["url"], s["action"]) for s in report.get("screens", []) if s.get("action")),
+    ])
 
 
 def _prune_expired(scans: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -996,20 +1001,24 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
             status_code=404,
         )
 
-    analyzer_rows = _analyzer_rows(entry["report"])
-
+    report, answers = entry["report"], entry.get("answers") or {}
+    why = writeup.why(report)
     return templates.TemplateResponse(
         request,
         "results.html",
         {
             "streaming": False,
             "bulk_id": bulk_id,
-            "breakdown": entry["report"].score_breakdown or {},
-            "analyzer_rows": analyzer_rows,
-            "headline": ticket.headline(entry["report"]),
-            "why": ticket.why(entry["report"]),
-            "queries": generate_kql_queries(entry["report"], entry.get("alert")),
+            "breakdown": report.score_breakdown or {},
+            "headline": writeup.headline(report),
+            "why": why,
+            "listed_by": [feed.feed_name for feed in report.feed_results
+                          if feed.matched and not any(feed.feed_name in text for text in why)],
+            "queries": generate_kql_queries(report, entry.get("alert")),
+            "questions": writeup.questions(report),
+            "requests": writeup.requests(report),
             **entry,
+            "answers": answers,
             **_advice(entry, str(request.base_url)),
         },
     )
@@ -1109,17 +1118,21 @@ async def hash_lookup(request: Request) -> JSONResponse:
 
 
 def _advice(entry: dict[str, Any], base: str) -> dict[str, Any]:
-    """Return what the analyst can do with the result: next steps and the ticket note.
+    """Return what the analyst can do with the result: next steps and the escalation.
 
     *base* is the address of SOC Box as the client sees it, for links.
     """
     report, alert = entry["report"], entry.get("alert") or {}
+    answers = entry.get("answers") or {}
+    level, reason = writeup.priority(report, answers)
+    text = writeup.escalation(report, alert, answers, entry.get("disposition"), base)
     return {
         "alert": alert,
-        "actions": ticket.actions(report),
-        "ticket_note": ticket.note(
-            report, alert, generate_kql_queries(report, alert), entry.get("disposition"), base,
-        ),
+        "actions": writeup.actions(report),
+        "priority": level,
+        "priority_reason": reason,
+        "escalation": text,
+        "ticket_note": text,  # its name in the API until December 2026
     }
 
 
@@ -1327,17 +1340,14 @@ _VALID_DISPOSITIONS = {"TP", "BTP", "FP"}
 @app.post("/api/v1/scan/{scan_id}/disposition")
 async def v1_set_disposition(scan_id: str, request: Request) -> JSONResponse:
     """Record an analyst disposition (TP / Benign TP / FP) for a scan."""
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    disp = (body.get("disposition") or "").upper().strip()
+    body = await _json_body(request)
+    disp = str(body.get("disposition") or "").upper().strip()
     if disp not in _VALID_DISPOSITIONS:
         return JSONResponse(
             {"error": "disposition must be one of TP, BTP, FP"}, status_code=400,
         )
-    analyst = (body.get("analyst") or "").strip()
-    note = (body.get("note") or "").strip()
+    analyst = str(body.get("analyst") or "").strip()
+    note = str(body.get("note") or "").strip()
     at = datetime.now(timezone.utc).isoformat()
     disp_obj = {"disposition": disp, "by": analyst, "at": at, "note": note}
 
@@ -1356,7 +1366,7 @@ async def v1_set_disposition(scan_id: str, request: Request) -> JSONResponse:
 
     answer = {"scan_id": scan_id, "disposition": disp_obj}
     if entry is not None:
-        answer["ticket_note"] = _advice(entry, str(request.base_url))["ticket_note"]
+        answer |= _advice(entry, str(request.base_url))
     return JSONResponse(answer)
 
 
@@ -1453,36 +1463,6 @@ async def v1_scan_job(request: Request, job_id: str) -> JSONResponse:
     return JSONResponse({"error": "job not found"}, status_code=404)
 
 
-_THREAT_FEED_NAME = "Threat Feed Integration"
-
-
-def _analyzer_rows(report: Any) -> list[dict[str, Any]]:
-    """Return the checks with the points that they added to the score, most points first.
-
-    The points of the threat feeds are blended in separately, see ``socbox.scoring``.
-    """
-    bd = report.score_breakdown or {}
-    contrib_by_name = {a["name"]: a["contribution"] for a in bd.get("analyzers", [])}
-    feed_contrib = (bd.get("threat_feeds") or {}).get("contribution")
-
-    rows: list[dict[str, Any]] = []
-    for ar in report.analyzer_results:
-        contribution = (
-            feed_contrib if ar.analyzer_name == _THREAT_FEED_NAME
-            else contrib_by_name.get(ar.analyzer_name)
-        )
-        rows.append({
-            "name": ar.analyzer_name,
-            "status": ar.status.value,
-            "findings": ar.findings,
-            "error_message": ar.error_message,
-            "contribution": contribution,
-        })
-
-    rows.sort(key=lambda r: (r["contribution"] is None, -(r["contribution"] or 0.0)))
-    return rows
-
-
 # ---------------------------------------------------------------------------
 # KQL hunting queries of a scan
 # ---------------------------------------------------------------------------
@@ -1508,6 +1488,32 @@ async def api_kql(scan_id: str, user: str | None = None) -> JSONResponse:
         )
     queries = generate_kql_queries(entry["report"], entry.get("alert"), user and user[:320])
     return JSONResponse({"kql_queries": queries})
+
+
+@app.post("/api/escalation/{scan_id}")
+async def api_escalation(request: Request, scan_id: str) -> JSONResponse:
+    """Keep what the analyst knows about a case, and return the escalation with it.
+
+    Args:
+        request: The incoming HTTP request. ``answers`` in its JSON body replaces all
+            answers that were saved before.
+        scan_id: The unique scan identifier.
+
+    Returns:
+        JSON with ``escalation``, ``priority`` and ``priority_reason``.
+    """
+    body = await _json_body(request)
+    with _scans_lock:
+        entry = _scans.get(scan_id)
+        if entry is None:
+            return JSONResponse({"error": "Scan not found", "scan_id": scan_id}, status_code=404)
+        try:
+            entry["answers"] = writeup.read_answers(entry["report"], body.get("answers"))
+        except ValueError as exc:
+            raise _InputError(str(exc)) from None
+    await asyncio.to_thread(store.save_entries, [_serialize_scan(entry)])
+    advice = _advice(entry, str(request.base_url))
+    return JSONResponse({k: advice[k] for k in ("escalation", "priority", "priority_reason")})
 
 
 # ---------------------------------------------------------------------------

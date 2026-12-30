@@ -22,7 +22,6 @@ class LinkDiscoveryAnalyzer(VisitAnalyzer):
     """Judge the pages that the visit reached by walking on."""
 
     name = "Link Discovery Analysis"
-    weight = 15.0
 
     def __init__(self) -> None:
         self.links: list[DiscoveredLink] = []
@@ -38,7 +37,7 @@ class LinkDiscoveryAnalyzer(VisitAnalyzer):
             host = urlparse(after.url).hostname or ""
             if owned_by_brand(host, config):
                 findings.append(Finding(
-                    f"{after.action}: leads to {host}, which a known brand owns", 0.0, "info",
+                    f"{after.action}: leads to {host}, which a known brand owns", "info",
                 ))
                 continue
             source, target = (
@@ -59,23 +58,22 @@ class LinkDiscoveryAnalyzer(VisitAnalyzer):
                 findings.append(self._build_finding(link))
 
         if not visit.screens[visit.landing + 1:]:
-            findings.append(Finding("No button or form led to another page", 0.0, "info"))
-        score = min(100.0, sum(f.score_contribution for f in findings))
+            findings.append(Finding("No button or form led to another page", "info"))
         return AnalyzerResult(
-            self.name, AnalyzerStatus.COMPLETED, score, self.weight, findings,
+            self.name, AnalyzerStatus.COMPLETED, findings,
         )
 
     def _build_finding(self, link: DiscoveredLink) -> Finding:
         """Rate where a step led."""
         if link.is_cross_domain and link.has_credential_form:
-            what, score, severity = "a sign-in form on another site", 35.0, "critical"
+            what, severity, sign = "a sign-in form on another site", "medium", "leads_to_sign_in"
         elif link.is_cross_domain and link.brand_detected:
             what = f"another site that names {link.brand_detected}"
-            score, severity = 25.0, "high"
+            severity, sign = "medium", "leads_to_brand"
         elif link.is_cross_domain:
-            what, score, severity = "another site", 15.0, "medium"
+            what, severity, sign = "another site", "low", "other_site"
         else:
-            what, score, severity = "a sign-in form", 10.0, "low"
+            what, severity, sign = "a sign-in form", "low", "next_sign_in"
         return Finding(
-            f"{link.element_text}: leads to {what}: {link.destination_url}", score, severity,
+            f"{link.element_text}: leads to {what}: {link.destination_url}", severity, sign,
         )

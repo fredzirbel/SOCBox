@@ -1,22 +1,13 @@
-// Light/dark theme toggle for SOC Box.
-// The initial theme is applied inline in <head> (before paint) to avoid a
-// flash; this just wires the toggle button and persists the choice.
-(function () {
-    "use strict";
-    var btn = document.getElementById("theme-toggle");
-    if (!btn) return;
-
-    btn.addEventListener("click", function () {
-        var current =
-            document.documentElement.getAttribute("data-theme") === "light"
-                ? "light"
-                : "dark";
-        var next = current === "light" ? "dark" : "light";
-        document.documentElement.setAttribute("data-theme", next);
-        try {
-            localStorage.setItem("socbox-theme", next);
-        } catch (e) {
-            /* storage unavailable - theme still applies for this session */
-        }
+// Light or dark. It runs in the head, before anything is drawn, so nothing flashes.
+"use strict";
+(() => {
+    const root = document.documentElement;
+    const show = (theme) => root.setAttribute("data-theme", theme);
+    try { show(localStorage.getItem("socbox-theme") === "dark" ? "dark" : "light"); } catch { show("light"); }
+    document.addEventListener("click", (event) => {
+        if (!event.target.closest("#theme-toggle")) return;
+        const next = root.dataset.theme === "dark" ? "light" : "dark";
+        show(next);
+        try { localStorage.setItem("socbox-theme", next); } catch { /* it holds for this page */ }
     });
 })();

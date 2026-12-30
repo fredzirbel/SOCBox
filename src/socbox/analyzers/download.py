@@ -35,7 +35,6 @@ class DownloadAnalyzer(VisitAnalyzer):
     """Judge a delivered file by its name, its host and its hash."""
 
     name = "Download Analysis"
-    weight = 15.0
 
     def __init__(self) -> None:
         self.file: FileDownloadInfo | None = None
@@ -46,8 +45,8 @@ class DownloadAnalyzer(VisitAnalyzer):
         """Look into every file that the visit received, and report the most dangerous one."""
         if not visit.downloads:
             return AnalyzerResult(
-                self.name, AnalyzerStatus.COMPLETED, 0.0, self.weight,
-                [Finding("The site did not deliver a file", 0.0, "info")],
+                self.name, AnalyzerStatus.COMPLETED,
+                [Finding("The site did not deliver a file", "info")],
             )
         files = [self._describe(download, visit, config) for download in visit.downloads]
         self.file = file = max(files, key=_danger)
@@ -55,18 +54,18 @@ class DownloadAnalyzer(VisitAnalyzer):
         host = file.hosting_domain
 
         how = download.trigger or "It started by itself"
-        findings = [Finding(f"The site delivers a file. {how}", 10.0, "low")]
+        findings = [Finding(f"The site delivers a file. {how}", "low")]
         if len(files) > 1:
             names = ", ".join(d.filename for d in visit.downloads)
-            findings.append(Finding(f"All files: {names}", 0.0, "info"))
+            findings.append(Finding(f"All files: {names}", "info"))
         if self._check_abused_host(host, config.get("abused_hosting_domains", [])):
             file.is_abused_host = True
             findings.append(
-                Finding(f"File hosted on commonly-abused domain: {host}", 25.0, "high"),
+                Finding(f"File hosted on commonly-abused domain: {host}", "high"),
             )
         if file.extension in config.get("suspicious_extensions", []):
             findings.append(Finding(
-                f"Suspicious file extension detected: {file.extension}", 20.0, "medium",
+                f"Suspicious file extension detected: {file.extension}", "medium",
             ))
         findings += _content_findings(file)
         address = urlparse(download.url.removeprefix("blob:"))
@@ -93,12 +92,11 @@ class DownloadAnalyzer(VisitAnalyzer):
                 file.urlhaus_name = UrlhausFeed(urlhaus_key, timeout).file_name(file.sha256)
                 if file.urlhaus_name:
                     findings.append(Finding(
-                        f"URLhaus knows the file as {file.urlhaus_name}", 50.0, "critical",
+                        f"URLhaus knows the file as {file.urlhaus_name}", "critical",
                     ))
 
-        score = min(100.0, sum(f.score_contribution for f in findings))
         return AnalyzerResult(
-            self.name, AnalyzerStatus.COMPLETED, score, self.weight, findings,
+            self.name, AnalyzerStatus.COMPLETED, findings,
         )
 
     def _describe(
@@ -183,7 +181,6 @@ class DownloadAnalyzer(VisitAnalyzer):
                             f"Path segment '{segment}' is {dist} edit(s) away "
                             f"from brand '{brand_name}' (possible typosquatting)"
                         ),
-                        score_contribution=30.0,
                         severity="high",
                     )
         return None
@@ -215,7 +212,6 @@ class DownloadAnalyzer(VisitAnalyzer):
             if resp.status_code == 404:
                 return Finding(
                     description="File hash not found in VirusTotal database",
-                    score_contribution=0.0,
                     severity="info",
                 )
 
@@ -251,7 +247,6 @@ class DownloadAnalyzer(VisitAnalyzer):
                         f"VirusTotal: {malicious} malicious, {suspicious} suspicious "
                         f"detections out of {total} engines"
                     ),
-                    score_contribution=50.0,
                     severity="critical",
                 )
 
@@ -261,13 +256,11 @@ class DownloadAnalyzer(VisitAnalyzer):
                         f"VirusTotal: low confidence - {detection_count} detection(s) "
                         f"out of {total} engines"
                     ),
-                    score_contribution=5.0,
                     severity="low",
                 )
 
             return Finding(
                 description=f"VirusTotal: clean - 0 detections out of {total} engines",
-                score_contribution=0.0,
                 severity="info",
             )
 
@@ -297,19 +290,19 @@ def _content_findings(file: FileDownloadInfo) -> list[Finding]:
     findings = []
     if file.trap or file.danger:
         findings.append(Finding(
-            f"The file holds {file.trap or file.danger}", 30.0, "high" if file.trap else "medium",
+            f"The file holds {file.trap or file.danger}", "high" if file.trap else "medium",
         ))
     if file.contents:
-        findings.append(Finding(f"Files inside: {', '.join(file.contents[:20])}", 0.0, "info"))
+        findings.append(Finding(f"Files inside: {', '.join(file.contents[:20])}", "info"))
     if file.locked:
-        findings.append(Finding("The file needs a password to open", 15.0, "medium"))
+        findings.append(Finding("The file needs a password to open", "medium"))
     if file.built_by_page:
         findings.append(Finding(
             "A script of the page built the file, so filters on the way don't see it",
-            15.0, "medium",
+            "medium",
         ))
     if file.links:
-        findings.append(Finding(f"Links in the file: {', '.join(file.links[:10])}", 0.0, "info"))
+        findings.append(Finding(f"Links in the file: {', '.join(file.links[:10])}", "info"))
     return findings
 
 

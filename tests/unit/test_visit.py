@@ -11,7 +11,7 @@ import pytest
 import socbox.visit as visit_module
 from socbox import egress
 from socbox.config import load_config
-from socbox.visit import Request, Visit, open_link, password_receivers
+from socbox.visit import Download, Request, Visit, open_link, password_receivers
 
 PDF = "application/pdf"
 PAGES = {
@@ -97,6 +97,13 @@ def test_a_sign_in_is_followed_with_one_load_of_the_link(site, config, chrome, t
     ]
     assert visit.landing_url == address + "/login"
     assert visit.redirect_chain == [address + "/hop", address + "/login"]
+    assert visit.path == [
+        {"url": address + "/login", "how": "Redirect"},
+        {"url": address + "/step2?u=alex.morgan%40example.com",
+         "how": 'Typed an email address and pressed "Next"'},
+        {"url": address + "/done",
+         "how": 'Typed a password and pressed "Sign in", final page'},
+    ]
     assert [(h.how, h.status) for h in visit.hops] == [("link", 302), ("redirect", 200)]
     assert visit.hops[0].cookies == ["seen"]
     assert any(r.method == "POST" and "Harbor-Lamp" in r.body for r in visit.requests)
@@ -158,6 +165,15 @@ def test_the_clipboard_and_other_apps_are_recorded(site, config, chrome) -> None
     assert visit.external_apps == ["search-ms:query=x"]
 
 
+def test_the_login_of_a_comment_box_is_not_the_page(site, config, chrome, monkeypatch) -> None:
+    address, _ = site
+    host = address.split("//")[1].split(":")[0]
+    monkeypatch.setattr("socbox.visit._COMMENT_HOSTS", (f".{host}",))
+    visit = open_link(address + "/frame", config, chrome)
+    visit.clean_up()
+    assert 'type="email"' not in visit.screens[0].html
+
+
 def test_a_sign_in_inside_a_frame_is_part_of_the_page(site, config, chrome) -> None:
     address, asked = site
     visit = open_link(address + "/frame", config, chrome)
@@ -200,6 +216,25 @@ def test_steps_to_https_or_www_are_no_redirect_worth_showing() -> None:
     assert chain("http://a.com/x", "https://a.com/x", "https://b.com/") == [
         "https://a.com/x", "https://b.com/",
     ]
+
+
+def test_the_path_names_each_page_once() -> None:
+    def path(*later: tuple[str, str], hops=(), **more) -> list[tuple[str, str]]:
+        visit = Visit("http://a.com/x", later=list(later), **more, hops=[
+            Request("GET", url, "document", how=how) for url, how in hops])
+        return [(page["url"], page["how"]) for page in visit.path]
+
+    start = [("http://a.com/x", "link"), ("https://a.com/x", "redirect")]
+    assert path(hops=start) == []
+    assert path(("https://a.com/x#top", 'Clicked "Next"'), hops=start) == []
+    assert path(hops=[*start, ("https://b.com/", "script")]) == [
+        ("https://b.com/", "Script redirect, final page")]
+    assert path(("https://b.com/", 'Clicked "Open"'), ("https://www.b.com/", "Redirect"),
+                ("https://c.com/f.zip", "Redirect"), hops=start,
+                downloads=[Download("f.zip", "https://c.com/f.zip")]) == [
+        ("https://www.b.com/", 'Clicked "Open"'), ("https://c.com/f.zip", "Redirect, the file")]
+    many = path(*((f"https://b.com/{n}", "Redirect") for n in range(500)), hops=start)
+    assert len(many) == 30 and many[-1][0] == "https://b.com/499"
 
 
 @pytest.mark.parametrize("body", [

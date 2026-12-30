@@ -30,8 +30,8 @@ class Finding:
     """A single observation from an analyzer."""
 
     description: str
-    score_contribution: float
     severity: str  # "info", "low", "medium", "high", "critical"
+    sign: str = ""  # what it is in one word, see socbox.scoring.WEIGHTS
 
 
 @dataclass
@@ -40,8 +40,6 @@ class AnalyzerResult:
 
     analyzer_name: str
     status: AnalyzerStatus
-    score: float  # 0-100 scale for this analyzer's dimension
-    max_weight: float  # Max points this analyzer can contribute to overall score
     findings: list[Finding] = field(default_factory=list)
     error_message: str = ""
 
@@ -55,6 +53,7 @@ class FeedResult:
     details: str = ""
     raw_response: dict = field(default_factory=dict)
     display_order: int = 99
+    answered: bool = True  # False after an error. That is not the same as "no match"
 
 
 @dataclass
@@ -121,6 +120,9 @@ class PageFacts:
     brand_leads_title: bool = False  # the title starts with that brand, as on its own site
     asks_password: bool = False
     asks_card: bool = False  # a field for the number of a payment card
+    asks_national_id: bool = False  # such as a social security number or a Brazilian CPF
+    names_itself: bool = False  # the page calls itself by the name of its domain
+    several_forms: bool = False  # like a website with a login on it, or a page in steps
     disguised_password: str = ""  # label of a normal text field that asks for a password
     free_host: bool = False  # anybody can publish on this host within minutes
     form_target: str = ""  # other domain that a password form sends to
@@ -132,11 +134,11 @@ class PageFacts:
     organization: str = ""  # name in the title or logo that the address doesn't contain
     prefilled: str = ""  # email address that the page filled in by itself
     only_picture: bool = False  # it asks for a password, but nothing on it is text
-    chat_bot: str = ""  # chat service that a sign-in page's script sends to
+    chat_bot: str = ""  # chat service that the script of a page with a form sends to
     identity_links: list[str] = field(default_factory=list)  # to sign-in and device code pages
     user_code: str = ""  # one-time code that stands on its own, as for a device sign-in
     blocked_as: str = ""  # a security provider's warning shown in place of the page
-    findings: list[Finding] = field(default_factory=list)  # for the report and the score
+    findings: list[Finding] = field(default_factory=list)  # for the report
     # What the checks of the page's address found, "" if nothing
     address_sign: str = ""
     new_domain: str = ""
@@ -175,11 +177,13 @@ class ScanReport:
     file_download: FileDownloadInfo | None = None
     screens: list[dict] = field(default_factory=list)  # filename, url and action of each picture
     threat_classifications: list[ThreatClassification] = field(default_factory=list)
-    score_breakdown: dict = field(default_factory=dict)
+    score_breakdown: dict = field(default_factory=dict)  # see socbox.scoring.add_up
     final_url: str = ""
     page_text: str = ""
     attack_type: str = ""  # type of the strongest evidence, see socbox.detectors
     reasons: list[str] = field(default_factory=list)  # all evidence, strongest first
     indicators: list[dict] = field(default_factory=list)  # see socbox.indicators
+    # url and how of each page after the link: redirects, and pages reached by a click
+    path: list[dict] = field(default_factory=list)
     # What the verdict would be if no threat feed or provider knew the page
     verdict_without_feeds: str = ""

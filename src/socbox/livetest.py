@@ -2,8 +2,8 @@
 
 Scans fresh phishing links from the OpenPhish community feed and well-known
 sign-in pages through a running SOC Box, then counts hits, misses and false
-alarms. ``--check-keys`` only asks every configured threat feed one question,
-to see whether its API key works.
+alarms, and shows how well the score fits. ``--check-keys`` only asks every
+configured threat feed one question, to see whether its API key works.
 
 The phishing links are live. Run SOC Box on a machine that can be thrown away
 and that can't reach the rest of your network, not on your everyday PC.
@@ -139,15 +139,52 @@ def scan(server: str, url: str, token: str = "") -> dict[str, str]:
     if not report:
         reason = data.get("error") or data.get("detail") or f"HTTP {resp.status_code}"
         return _error(reason)
-    matched = [f["feed_name"] for f in report.get("feed_results", []) if f.get("matched")]
+    feeds = report.get("feed_results", [])
+    matched = [f["feed_name"] for f in feeds if f.get("matched")]
+    counts = [f.get("raw_response") or {} for f in feeds
+              if f["feed_name"] == "VirusTotal" and f.get("answered", True)]
     return {
         "verdict": report["risk_category"],
-        "score": f"{report['overall_score']:.0f}",
+        "score": f"{report['overall_score']:.1f}",
+        "confidence": f"{report.get('confidence') or 0:.0f}",
+        # Empty if VirusTotal wasn't asked or didn't answer
+        "vt_engines": str(sum(int(c.get(k) or 0) for c in counts
+                              for k in ("malicious", "suspicious"))) if counts else "",
+        "clues": ", ".join(
+            c["kind"] for c in (report.get("score_breakdown") or {}).get("clues", [])
+        ),
         "feeds": ", ".join(sorted(matched)),
         "reason": report.get("recommendation", ""),
         "own_verdict": report.get("verdict_without_feeds", ""),
         "text": " ".join(report.get("page_text", "").split())[:300],
     }
+
+
+def calibration(rows: list[dict[str, str]], safe: float, malicious: float) -> str:
+    """Return a Markdown table: how many of the pages in each band of the score were phishing.
+
+    The share holds only for this mix of pages, not for the links that people report.
+    """
+    judged = [(float(r["score"]), r["kind"]) for r in rows
+              if r.get("score") and r["outcome"] != "not checked"]
+    lines = ["| Score | Pages | Phishing | Share |", "|---|---|---|---|"]
+    for label, inside in (
+        ("90 and more", lambda s: s >= 90),
+        (f"{malicious:.0f} to 89 (Malicious)", lambda s: malicious <= s < 90),
+        ("In between (Uncertain)", lambda s: safe < s < malicious),
+        (f"Up to {safe:.0f} (Nothing Found)", lambda s: s <= safe),
+    ):
+        kinds = [kind for score, kind in judged if inside(score)]
+        bad = kinds.count("phishing")
+        share = f"{100 * bad / len(kinds):.0f}%" if kinds else ""
+        lines.append(f"| {label} | {len(kinds)} | {bad} | {share} |")
+    return "\n".join(lines) + "\n"
+
+
+def urls_in(path: str) -> list[str]:
+    """Return the addresses of a text file, one on each line. Lines with # are notes."""
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    return [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
 
 
 def summary(rows: list[dict[str, str]]) -> str:
@@ -193,7 +230,7 @@ def check_keys(config: dict[str, Any]) -> bool:
             all_ok = False
             continue
         result = feed_class(key).check(_GOOGLE_TEST_URL, "appspot.com", "8.8.8.8")
-        ok = not result.details.startswith(("API returned status", "Request failed"))
+        ok = result.answered
         if name == "google_safebrowsing":
             ok = ok and result.matched
         all_ok = all_ok and ok
@@ -214,14 +251,17 @@ def main() -> None:
                         help="How many live phishing links to scan (default: 30, 0 = none)")
     parser.add_argument("--skip", metavar="CSV", nargs="+", default=[],
                         help="Leave out the phishing hosts of an earlier results.csv")
-    parser.add_argument("--no-good", action="store_true", help="Skip the well-known sites")
+    parser.add_argument("--no-good", action="store_true", help="Skip the good sites")
+    parser.add_argument("--good-list", metavar="FILE",
+                        help="Scan these good sites, one URL per line, not the built-in ones")
     parser.add_argument("--output", default="livetest-results", help="Folder for the results")
     args = parser.parse_args()
 
     if args.check_keys:
         sys.exit(0 if check_keys(load_config()) else 1)
 
-    jobs = [] if args.no_good else [("good", url) for url in GOOD_SITES]
+    good = urls_in(args.good_list) if args.good_list else GOOD_SITES
+    jobs = [] if args.no_good else [("good", url) for url in good]
     if args.phishing > 0:
         try:
             links = [item["url"] for item in fetch_openphish(limit=1000)]
@@ -235,7 +275,8 @@ def main() -> None:
     folder.mkdir(parents=True, exist_ok=True)
     rows: list[dict[str, str]] = []
     fields = [
-        "kind", "outcome", "verdict", "score", "feeds", "own_verdict", "reason", "url", "text",
+        "kind", "outcome", "verdict", "score", "confidence", "vt_engines", "clues", "feeds",
+        "own_verdict", "reason", "url", "text",
     ]
     with open(folder / "results.csv", "w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=fields, restval="")
@@ -251,7 +292,8 @@ def main() -> None:
             if number < len(jobs):
                 time.sleep(max(0.0, _SECONDS_BETWEEN_SCANS - (time.monotonic() - started)))
 
-    text = summary(rows)
+    bands = load_config()["scoring"]["thresholds"]
+    text = summary(rows) + "\n" + calibration(rows, bands["safe"], bands["malicious"])
     (folder / "summary.md").write_text(text, encoding="utf-8")
     print("\n" + text)
 

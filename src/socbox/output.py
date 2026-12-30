@@ -9,7 +9,7 @@ from rich.table import Table
 
 from socbox.models import AnalyzerStatus, FeedResult, RiskCategory, ScanReport
 from socbox.web.defang import defang
-from socbox.web.ticket import KIND_NAMES, actions, defang_indicator, headline, why
+from socbox.web.writeup import KIND_NAMES, actions, defang_indicator, headline, why
 
 console = Console(force_terminal=True)
 
@@ -41,7 +41,9 @@ def render_report(report: ScanReport, verbose: bool = False) -> None:
     _render_steps(report)
     if report.indicators:
         _render_indicators(report)
-    _render_breakdown_table(report, verbose)
+    if report.score_breakdown.get("clues"):
+        _render_clues(report)
+    _render_checks(report, verbose)
 
     if report.redirect_chain:
         _render_redirect_chain(report.redirect_chain)
@@ -89,23 +91,30 @@ def _render_indicators(report: ScanReport) -> None:
     console.print(table)
 
 
-def _render_breakdown_table(report: ScanReport, verbose: bool) -> None:
-    """Render the analyzer breakdown table."""
-    table = Table(title="Analyzer Breakdown", show_lines=True)
+def _render_clues(report: ScanReport) -> None:
+    """Render how the score came about."""
+    table = Table(title=f"Score: {report.overall_score:.0f} of 100")
+    table.add_column("Clue", overflow="fold")
+    table.add_column("Takes away", justify="right")
+    table.add_column("Doubt left", justify="right")
+    for clue in report.score_breakdown.get("clues", []):
+        table.add_row(escape(f"{clue['label']}: {clue['text']}"), f"{clue['weight']}%",
+                      f"{clue['doubt_left']}%")
+    console.print(table)
+
+
+def _render_checks(report: ScanReport, verbose: bool) -> None:
+    """Render what each analyzer found."""
+    table = Table(title="Checks", show_lines=True)
     table.add_column("Status", justify="center", width=6)
     table.add_column("Analyzer", min_width=25)
-    table.add_column("Score", justify="right", width=8)
-    table.add_column("Weight", justify="right", width=8)
 
     if verbose:
         table.add_column("Findings", min_width=40)
 
     for result in report.analyzer_results:
         status = STATUS_SYMBOLS.get(result.status, "?")
-        score_str = f"{result.score:.0f}" if result.status == AnalyzerStatus.COMPLETED else "--"
-        weight_str = f"{result.max_weight:.0f}"
-
-        row = [status, result.analyzer_name, score_str, weight_str]
+        row = [status, result.analyzer_name]
 
         if verbose:
             if result.status == AnalyzerStatus.ERROR:

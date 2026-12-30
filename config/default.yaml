@@ -102,31 +102,12 @@ egress:
 ratelimit:
   scan_per_minute: 30   # per service-token / client IP
 
+# The score goes from 0 to 100. Up to "safe" is Nothing Found, from "malicious" on Malicious,
+# and in between Uncertain. The weights of the clues are in src/socbox/scoring.py.
 scoring:
-  weights:
-    # Analyzer weights are now validated and must sum to 100.
-    # Threat feeds are scored via scoring.blend/feed_weights (below), so
-    # the analyzer-layer threat_feeds weight is intentionally 0 to avoid
-    # double-counting the same feed signal.
-    url_lexical: 20
-    whois_dns: 15
-    ssl_tls: 10
-    http_response: 15
-    page_content: 15
-    link_discovery: 10
-    download: 15
-    threat_feeds: 0
   thresholds:
-    safe: 25
-    malicious: 60
-  blend:
-    analyzer_weight: 0.45
-    feed_weight: 0.55
-  feed_weights:
-    VirusTotal: 35
-    Google Safe Browsing: 30
-    AbuseIPDB: 20
-    URLhaus: 15
+    safe: 30
+    malicious: 70
 
 requests:
   timeout: 10
@@ -240,7 +221,7 @@ brands_worldwide: [google, amazon, ebay, yahoo, dhl, booking, airbnb, americanex
 # Other domains that belong to these brands. A real Microsoft sign-in page on
 # microsoftonline.com must not count as a fake one.
 brand_domains:
-  google: [youtube.com, gmail.com, blogger.com, android.com, withgoogle.com, goo.gle]
+  google: [youtube.com, gmail.com, blogger.com, android.com, withgoogle.com, goo.gle, blog.google, about.google, safety.google, ai.google]
   microsoft: [microsoftonline.com, live.com, office.com, outlook.com, azure.com, msn.com, bing.com, skype.com, xbox.com, windows.com, visualstudio.com, sharepoint.com, office365.com, github.com, linkedin.com, microsoftonline.us, microsoftonline.cn, microsoft365.com, cloud.microsoft, windowsazure.com, b2clogin.com, ciamlogin.com, mcas.ms, dynamics.com, powerapps.com, office365.us, sharepoint.us]
   apple: [icloud.com, apple.com.cn, icloud.com.cn]
   adobe: [adobelogin.com, acrobat.com, behance.net]

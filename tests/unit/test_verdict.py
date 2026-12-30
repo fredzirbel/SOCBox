@@ -21,7 +21,7 @@ from socbox.verdict import Verdict, decide, outside_evidence
 from socbox.visit import Request, Screen, Visit
 
 QUIET = [
-    AnalyzerResult(name, AnalyzerStatus.COMPLETED, 5.0, 15.0)
+    AnalyzerResult(name, AnalyzerStatus.COMPLETED)
     for name in ("URL Lexical Analysis", "WHOIS/DNS Inspection", "HTTP Response Analysis")
 ]
 SILENT_FEEDS = [
@@ -74,8 +74,8 @@ def test_fake_login_on_an_address_with_the_brands_name() -> None:
 
 def test_fake_login_on_a_new_domain() -> None:
     new = AnalyzerResult(
-        "WHOIS/DNS Inspection", AnalyzerStatus.COMPLETED, 30.0, 15.0,
-        [Finding("Domain registered very recently (3 days ago)", 30.0, "high")],
+        "WHOIS/DNS Inspection", AnalyzerStatus.COMPLETED,
+        [Finding("Domain registered very recently (3 days ago)", "high", "new_domain")],
     )
     html = LOGIN.format(brand="Netflix", to="/login.php")
     verdict = _judge(html, results=[new])
@@ -86,6 +86,14 @@ def test_fake_login_on_a_new_domain() -> None:
 def test_a_foreign_brand_and_a_password_alone_need_a_person() -> None:
     verdict = _judge(LOGIN.format(brand="Netflix", to="/login.php"))
     assert verdict.category is RiskCategory.UNCERTAIN
+    assert verdict.confidence == 0  # a number would only sound sure
+
+
+def test_a_news_site_that_names_a_brand_is_not_punished() -> None:
+    html = "<title>Microsoft raises its prices</title><h1>Microsoft raises its prices</h1>"
+    verdict = _judge(html + "<p>The company said so on Monday.</p>", "https://news-demo.com/")
+    assert (verdict.category, verdict.score) == (RiskCategory.NOTHING_FOUND, 0)
+    assert any("Microsoft" in text for text in verdict.breakdown["noted"])
 
 
 @pytest.mark.parametrize("brand, url", [
@@ -256,6 +264,9 @@ def test_cloudflares_warning_is_not_a_download() -> None:
     verdict = _judge(html)
     assert verdict.category is RiskCategory.MALICIOUS
     assert "Cloudflare" in verdict.reason
+    # Cloudflare saw the attack, not SOC Box.
+    assert verdict.breakdown["clues"][0]["kind"] == "feeds"
+    assert verdict.confidence < 95
 
 
 def test_a_reward_for_an_account_name_needs_a_person() -> None:
@@ -279,8 +290,8 @@ def test_a_page_that_presents_itself_as_a_brand(title, host, category) -> None:
 
 def test_a_brand_on_a_new_domain_needs_a_person() -> None:
     new = AnalyzerResult(
-        "WHOIS/DNS Inspection", AnalyzerStatus.COMPLETED, 30.0, 15.0,
-        [Finding("Domain registered very recently (11 days ago)", 30.0, "high")],
+        "WHOIS/DNS Inspection", AnalyzerStatus.COMPLETED,
+        [Finding("Domain registered very recently (11 days ago)", "high", "new_domain")],
     )
     html = "<title>PDF Viewer</title><h1>Adobe Acrobat</h1><p>Open this on a computer.</p>"
     verdict = _judge(html, results=[new])

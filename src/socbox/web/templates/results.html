@@ -1,392 +1,278 @@
 {% extends "base.html" %}
+{% from "_verdict.html" import level %}
 
-{% block title %}SOC Box - Results{% endblock %}
+{% block title %}SOC Box - {{ "Scanning" if streaming else "Report" }}{% endblock %}
+{% block scripts %}<script src="/static/{{ 'live' if streaming else 'report' }}.js?v={{ static_v }}" defer></script>{% endblock %}
 
-{# A running scan embeds the live CAPTCHA browser. The wide page makes it easy to read. #}
-{% block container_class %}{% if streaming %}container-wide{% endif %}{% endblock %}
+{# Two buttons for an address: as it is, and so that nobody can click it. #}
+{% macro copies(url, name) %}
+<button type="button" class="copy" data-copy="{{ url }}" aria-label="Copy {{ name }}">Copy</button>
+<button type="button" class="copy" data-copy="{{ url | defang }}" aria-label="Copy defanged {{ name }}">Copy defanged</button>
+{% endmacro %}
+
+{% macro choice(name, text, options, chosen) %}
+<fieldset>
+    <legend>{{ text }}</legend>
+    <div class="seg">
+        {% for value, label in options %}
+        <label><input type="radio" name="{{ name }}" value="{{ value }}"{% if value == (chosen or "") %} checked{% endif %}>{{ label }}</label>
+        {% endfor %}
+    </div>
+</fieldset>
+{% endmacro %}
 
 {% block content %}
-
 {% if streaming %}
-{# A running scan: progress, screenshots and the CAPTCHA viewer. The finished page follows. #}
-<section class="verdict score-pending" id="progress" aria-live="polite">
-    <div class="spinner-ring-sm" id="progress-spinner"></div>
-    <h1 class="verdict-name">Scanning</h1>
-    <p id="progress-text">Opening the link like a visitor would&hellip;</p>
-    <p class="verdict-url" id="progress-url"></p>
-</section>
-{% include "_input.html" %}
-
-<section class="card captcha-solver" id="captcha-solver" style="display:none;">
-    <h2 id="captcha-solver-title">Solve the challenge to continue</h2>
-    <p class="muted">
-        A CAPTCHA blocks this scan. Solve it in the live browser below, and the scan goes on by itself. If the page has a button to continue, click it too.
-    </p>
-    <iframe id="captcha-solver-iframe" title="Live browser: solve the CAPTCHA"
-            allow="clipboard-read; clipboard-write"></iframe>
-</section>
-
-<section class="card" id="section-screens" style="display:none;">
-    <h2>What SOC Box sees</h2>
-    <div class="multi-screenshot-grid" id="screens"></div>
-</section>
-
-<div class="actions">
-    <a href="/" class="btn btn-secondary">New scan</a>
-    {% if bulk_id %}<a href="/bulk?id={{ bulk_id }}" class="btn btn-secondary">Back to bulk scan</a>{% endif %}
-</div>
-
-<script>
-(function () {
-    "use strict";
-
-    var scanId = {{ scan_id|tojson }};
-    var bulkId = {{ bulk_id|tojson }};
-    var source = new EventSource("/stream/" + encodeURIComponent(scanId));
-    var address = "", verdict = "", failed = false;
-
-    function id(name) { return document.getElementById(name); }
-    function on(name, act) {
-        source.addEventListener(name, function (e) { act(e.data ? JSON.parse(e.data) : {}); });
-    }
-    function say(text) { id("progress-text").textContent = text; }
-
-    function defang(url) {
-        var parts = /^(https?|ftp):\/\/([^\/?#]*)(.*)$/i.exec(url || "");
-        if (!parts) return url || "";
-        return parts[1].toLowerCase().replace("http", "hxxp").replace("ftp", "fxp") + "://" +
-            parts[2].replace(/\./g, "[.]") + parts[3];
-    }
-
-    // Asked for once, for the message when a scan needs a person or is done.
-    try {
-        if (window.Notification && Notification.permission === "default") Notification.requestPermission();
-    } catch (e) {}
-    function notify(title, body) {
-        try {
-            if (window.Notification && Notification.permission === "granted") {
-                new Notification(title, { body: body, tag: "socbox-scan-" + scanId });
-            }
-        } catch (e) {}
-    }
-
-    function openPage() {
-        source.close();
-        location.replace("/results/" + encodeURIComponent(scanId) +
-            (bulkId ? "?bulk=" + encodeURIComponent(bulkId) : ""));
-    }
-
-    on("metadata", function (d) {
-        address = defang(d.url);
-        id("progress-url").textContent = address;
-    });
-    on("analyzer", function (d) { say("Done: " + d.result.analyzer_name); });
-    on("score", function (d) { verdict = d.risk_category; say("Writing the report\u2026"); });
-
-    on("multi_screenshots", function (d) {
-        var grid = id("screens");
-        grid.textContent = "";
-        (d.screens || []).forEach(function (s, i) {
-            // The page chooses its address and the names of its buttons, so all of it is text.
-            var item = document.createElement("div");
-            var label = document.createElement("p"), url = document.createElement("p");
-            var zoom = document.createElement("button"), img = document.createElement("img");
-            item.className = "multi-screenshot-item";
-            label.className = "multi-screenshot-label";
-            label.textContent = s.action || "Opened the link";
-            url.className = "multi-screenshot-url";
-            url.textContent = defang(s.url);
-            zoom.type = "button";
-            zoom.className = "screenshot-zoom";
-            img.className = "screenshot-img";
-            img.alt = "Screenshot " + (i + 1);
-            img.src = "/screenshots/" + encodeURIComponent(s.filename);
-            zoom.appendChild(img);
-            item.append(label, url, zoom);
-            grid.appendChild(item);
-        });
-        id("section-screens").style.display = "";
-    });
-
-    on("action_required", function (d) {
-        var panel = id("captcha-solver"), frame = id("captcha-solver-iframe");
-        if (d.kind === "captcha_done") {
-            panel.style.display = "none";
-            frame.src = "about:blank";  // ends the live connection
-            say("The scan goes on\u2026");
-            return;
-        }
-        var name = d.provider || "CAPTCHA";
-        notify("SOC Box: action required", "Solve the " + name + " for " + defang(d.url));
-        // Only a scan with a person in front of it has a viewer.
-        if (!d.view_url) { say("A CAPTCHA (" + name + ") hides the page."); return; }
-        say("Solve the CAPTCHA below to go on");
-        id("captcha-solver-title").textContent = "Solve the " + name + " to continue";
-        if (frame.src !== d.view_url) frame.src = d.view_url;
-        panel.style.display = "";
-        panel.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-
-    on("error", function (d) {
-        if (!d.message) return;  // the connection broke, and the browser tries again
-        failed = true;
-        id("progress-spinner").remove();
-        say("The scan failed: " + d.message);
-    });
-    on("already_complete", openPage);
-    on("complete", function () {
-        source.close();
-        if (failed) return;
-        if (document.hidden) notify("SOC Box: " + (verdict || "Scan complete"), address);
-        openPage();
-    });
-})();
-</script>
-
+{% include "_live.html" %}
 {% else %}
 {% set r = report %}
-{% set cat = r.risk_category.name | lower %}
-{% set matches = r.feed_results | selectattr("matched") | map(attribute="feed_name") | list %}
 
 <!-- 1. The answer -->
-<section class="verdict score-{{ cat }}">
-    <h1 class="verdict-name">{{ r.risk_category.value }}{% if r.confidence %} <small>{{ "%.0f" | format(r.confidence) }}% confidence</small>{% endif %}</h1>
-    <p class="verdict-type">{{ headline }}</p>
-    {% if why %}
-    <ul class="verdict-why">
-        {% for reason in why[:6] %}<li>{{ reason }}</li>{% endfor %}
-    </ul>
-    {% endif %}
-    {% if matches %}<p>Threat feeds that list it: {{ matches | join(", ") }}</p>{% endif %}
-</section>
+<h1 class="{{ level(r) }}">{{ r.risk_category.value }}{% if r.confidence %} - {{ "%.0f" | format(r.confidence) }}% confidence{% endif %}</h1>
+<p class="lead">{{ headline }}</p>
+{% if why or listed_by %}
+<ul class="why">
+    {% for reason in why[:6] %}<li>{{ reason }}</li>{% endfor %}
+    {% if listed_by %}<li>Listed by {{ listed_by | join(", ") }}.</li>{% endif %}
+</ul>
+{% endif %}
+<div class="actions">
+    <button type="button" class="pill" data-copy-from="escalation-text">Copy escalation</button>
+    <a href="/" class="pill quiet">New scan</a>
+    {% if bulk_id %}<a href="/bulk?id={{ bulk_id }}" class="pill quiet">Back to bulk scan</a>{% endif %}
+</div>
 
-<section class="card facts">
-    <dl>
-        <dt>Link</dt>
-        <dd>{{ r.url | defang }} <button type="button" class="btn-copy" data-copy="{{ r.url | defang }}" aria-label="Copy the defanged link">Copy</button></dd>
-        {% if r.final_url and r.final_url != r.url %}
-        <dt>Leads to</dt>
-        <dd>{{ r.final_url | defang }}{% if r.redirect_chain | length > 2 %} <span class="muted">({{ r.redirect_chain | length - 1 }} redirects)</span>{% endif %}</dd>
+<section class="card" id="facts" aria-label="Link">
+    <dl class="facts">
+        <dt>Link:</dt>
+        <dd class="line"><span class="mono">{{ r.url | defang }}</span>{{ copies(r.url, "the link") }}</dd>
+        {% if r.path %}
+        <dt>Redirects to:</dt>
+        <dd>
+            <ol class="hops">
+                {% for page in r.path %}
+                <li class="line"><span><span class="mono">{{ loop.index }}. {{ page.url | defang }}</span><small>{{ page.how }}</small></span>{{ copies(page.url, "page " ~ loop.index) }}</li>
+                {% endfor %}
+            </ol>
+            <button type="button" class="copy" data-copy="{{ ([r.url] + r.path | map(attribute='url') | list) | map('defang') | join('\n') }}">Copy all defanged</button>
+        </dd>
         {% endif %}
         {% for key, label in (("user", "User"), ("sender", "Sender"), ("sender_ip", "Sender IP"), ("subject", "Subject")) if alert.get(key) %}
-        <dt>{{ label }}</dt>
+        <dt>{{ label }}:</dt>
         <dd>{{ alert[key] }}</dd>
         {% endfor %}
         {% if alert.get("unpacked") %}
-        <dt>Unpacked from</dt>
-        <dd>{{ alert.unpacked }}: {{ alert.pasted | defang }}</dd>
+        <dt>Unpacked from:</dt>
+        <dd>{{ alert.unpacked }}: <span class="mono">{{ alert.pasted | defang }}</span></dd>
         {% endif %}
-        <dt>Scanned</dt>
+        <dt>Scan time:</dt>
         <dd>{{ r.timestamp[:16] | replace("T", " ") }} UTC{% if route %}, from the {{ route }}{% endif %}</dd>
     </dl>
-    <div class="actions">
-        <button type="button" class="btn btn-primary" data-copy-from="ticket-note">Copy ticket note</button>
-        <a href="/" class="btn btn-secondary">New scan</a>
-        {% if bulk_id %}<a href="/bulk?id={{ bulk_id }}" class="btn btn-secondary">Back to bulk scan</a>{% endif %}
-    </div>
 </section>
 
 <!-- 2. The screens -->
-<section class="card">
-    <h2>What SOC Box saw</h2>
+<section class="card" id="screens">
+    <div class="head"><h2>What SOC Box saw</h2></div>
     {% if r.screens %}
-    <div class="multi-screenshot-grid">
+    <div class="shots">
         {% for s in r.screens %}
-        <div class="multi-screenshot-item">
-            <p class="multi-screenshot-label">{{ s.action or "Opened the link" }}</p>
-            <p class="multi-screenshot-url">{{ s.url | defang }}</p>
-            <button type="button" class="screenshot-zoom"><img src="/screenshots/{{ s.filename | urlencode }}" alt="Screenshot {{ loop.index }}" class="screenshot-img"></button>
+        <div>
+            <p class="shot-label">{{ s.action or "Opened the link" }}</p>
+            <p class="mono note">{{ s.url | defang }}</p>
+            <button type="button" class="shot"><img src="/screenshots/{{ s.filename | urlencode }}" alt="Screenshot {{ loop.index }}"></button>
         </div>
         {% endfor %}
     </div>
     {% else %}
-    <p class="muted">{% if r.file_download %}The link delivers a file, so there is no page to show.{% else %}There is no picture of the page.{% endif %}</p>
+    <p class="note">{% if r.file_download %}The link delivers a file, so there is no page to show.{% else %}There is no picture of the page.{% endif %}</p>
     {% endif %}
 
     {% set file = r.file_download %}
     {% if file and file.detected %}
     <h3>Delivered file</h3>
     <dl class="facts">
-        <dt>Name</dt>
-        <dd>{{ file.filename or "unknown" }}{% if file.size_bytes %} <span class="muted">({{ file.size_bytes | filesizeformat }}{% if file.content_type %}, {{ file.content_type }}{% endif %})</span>{% endif %}</dd>
-        {% if file.trigger %}<dt>Came after</dt><dd>{{ file.trigger }}</dd>{% endif %}
-        <dt>VirusTotal</dt>
+        <dt>Name:</dt>
+        <dd>{{ file.filename or "unknown" }}{% if file.size_bytes %} <span class="note">({{ file.size_bytes | filesizeformat }}{% if file.content_type %}, {{ file.content_type }}{% endif %})</span>{% endif %}</dd>
+        {% if file.trigger %}<dt>Came after:</dt><dd>{{ file.trigger }}</dd>{% endif %}
+        <dt>VirusTotal:</dt>
         <dd>
             {% if file.vt_total_engines %}{{ file.vt_detections }} of {{ file.vt_total_engines }} engines report it{% if file.popular_threat_label %} as {{ file.popular_threat_label }}{% endif %}
-            {% elif not file.sha256 %}not checked, because the file wasn't saved
-            {% elif file.vt_link %}doesn't know the file
-            {% else %}not asked{% endif %}
+            {% elif not file.sha256 %}Not checked, because the file wasn't saved
+            {% elif file.vt_link %}Doesn't know the file
+            {% else %}Not asked{% endif %}
         </dd>
-        {% if file.sha256 %}<dt>SHA-256</dt><dd><code>{{ file.sha256 }}</code></dd>{% endif %}
+        {% if file.sha256 %}<dt>SHA-256:</dt><dd class="mono">{{ file.sha256 }}</dd>{% endif %}
     </dl>
     {% endif %}
 </section>
 
-<!-- 3. What to do -->
-<section class="card">
-    <h2>What to do</h2>
-    <ol class="steps">
-        {% for step in actions %}
-        <li>{{ step.text }}{% if step.link %} <a href="{{ step.link }}" target="_blank" rel="noopener noreferrer">How<span class="sr-only"> (Microsoft Learn, step {{ loop.index }})</span></a>{% endif %}</li>
-        {% endfor %}
-    </ol>
-</section>
-
-<!-- 4. Indicators -->
+<!-- 3. Indicators -->
 {% if r.indicators %}
 <section class="card">
-    <div class="card-head">
+    <div class="head">
         <h2>Indicators</h2>
-        <button type="button" class="btn-copy" data-copy="{{ r.indicators | map(attribute='value') | join('\n') }}">Copy all</button>
-        <button type="button" class="btn-copy" data-copy="{{ r.indicators | map('defang_indicator') | join('\n') }}">Copy all defanged</button>
+        <button type="button" class="copy" data-copy="{{ r.indicators | map(attribute='value') | join('\n') }}">Copy all</button>
+        <button type="button" class="copy" data-copy="{{ r.indicators | map('defang_indicator') | join('\n') }}">Copy all defanged</button>
     </div>
-    {% if cat == "nothing_found" %}
-    <p class="muted">Seen during the visit. There is no reason to block them.</p>
+    {% if r.risk_category.name == "NOTHING_FOUND" %}
+    <p class="note">Seen during the visit. There is no reason to block them.</p>
     {% endif %}
-    <ul class="indicators">
+    <ul class="rows">
         {% for i in r.indicators %}
+        {% set lookup = lookup_link(i.kind, i.value) %}
         <li>
-            <span class="indicator-kind">{{ kind_names.get(i.kind, i.kind) }}</span>
-            <span class="indicator-value"><code>{{ i | defang_indicator }}</code> <span class="muted">{{ i.note }}</span></span>
-            <span class="indicator-tools">
-                {% set lookup = lookup_link(i.kind, i.value) %}
-                {% if lookup %}<a href="{{ lookup }}" target="_blank" rel="noopener noreferrer">VirusTotal<span class="sr-only"> page of indicator {{ loop.index }}</span></a>{% endif %}
-                <button type="button" class="btn-copy" data-copy="{{ i.value }}" aria-label="Copy indicator {{ loop.index }}">Copy</button>
-            </span>
+            <b>{{ kind_names.get(i.kind, i.kind) }}</b>
+            <span><code>{{ i | defang_indicator }}</code> <span class="note">{{ i.note }}</span></span>
+            {% if lookup %}<a href="{{ lookup }}" target="_blank" rel="noopener noreferrer">VirusTotal<span class="sr-only"> page of indicator {{ loop.index }}</span></a>{% endif %}
+            <button type="button" class="copy" data-copy="{{ i.value }}" aria-label="Copy indicator {{ loop.index }}">Copy</button>
         </li>
         {% endfor %}
     </ul>
 </section>
 {% endif %}
 
-<!-- 5. Hunting -->
-<section class="card" id="section-kql">
-    <h2>KQL queries</h2>
-    <p class="muted">They search the last 7 days for what the scan found.</p>
-    <form id="kql-form" class="kql-user">
+<!-- 4. Hunting -->
+<section class="card">
+    <div class="head"><h2>KQL Queries</h2></div>
+    <form id="kql-form" class="line" autocomplete="off">
         <label for="kql-user">Affected user</label>
-        <input type="text" id="kql-user" value="{{ alert.get('user') or '' }}" placeholder="empty = everybody who clicked" maxlength="320" autocomplete="off" spellcheck="false">
-        <button type="submit" class="btn-copy">Fill in</button>
-        <span class="muted" id="kql-status" role="status"></span>
+        <input type="text" class="field small said" id="kql-user" value="{{ alert.get('user') or '' }}" placeholder="Empty: everybody who clicked" maxlength="320" spellcheck="false">
+        <button class="copy">Fill in</button>
+        <span class="note" id="kql-status" role="status"></span>
     </form>
+    <p class="note">They search the last 7 days for what the scan found.</p>
     {% for q in queries %}
-    <div class="kql-row">
-        <details>
-            <summary>{{ q.name }} <span class="muted">{{ q.platform }}</span></summary>
-            <p class="muted">{{ q.description }}</p>
-            <pre class="kql-code" id="kql-{{ loop.index0 }}" tabindex="0">{{ q.query }}</pre>
-        </details>
-        <button type="button" class="btn-copy" data-copy-from="kql-{{ loop.index0 }}" aria-label="Copy the query: {{ q.name }}">Copy</button>
-    </div>
+    <details>
+        <summary>{{ q.name }} <em>- {{ q.platform }}</em></summary>
+        <div class="head">
+            <p class="note">{{ q.description }}</p>
+            <button type="button" class="copy" data-copy-from="kql-{{ loop.index0 }}" aria-label="Copy the query: {{ q.name }}">Copy</button>
+        </div>
+        <pre id="kql-{{ loop.index0 }}" tabindex="0">{{ q.query }}</pre>
+    </details>
     {% endfor %}
 </section>
 
-<!-- 6. The ticket -->
-<section class="card">
-    <div class="card-head">
-        <h2><label for="ticket-note">Ticket note</label></h2>
-        <button type="button" class="btn-copy" data-copy-from="ticket-note">Copy</button>
+<!-- 5. The write-up for the case -->
+<section class="card" id="escalation" data-scan-id="{{ scan_id }}">
+    <div class="head">
+        <h2>Escalation</h2>
+        <button type="button" class="copy" data-copy-from="escalation-text">Copy</button>
     </div>
-    <div class="disposition-bar" data-scan-id="{{ scan_id }}">
-        {% set saved = disposition or {} %}
-        <input type="text" class="disp-note" aria-label="Your conclusion" placeholder="Your conclusion (optional)" maxlength="400" value="{{ saved.note or '' }}">
-        {% for value, name in (("TP", "True positive"), ("BTP", "Benign true positive"), ("FP", "False positive")) %}
-        <button type="button" class="disp-btn{{ ' active' if saved.disposition == value }}" data-disp="{{ value }}">{{ name }}</button>
-        {% endfor %}
-        <span class="disp-status" role="status">{% if saved.disposition %}Saved: {{ saved.disposition }}{% endif %}</span>
+    <form class="asks" id="asks" autocomplete="off">
+        {% for q in questions %}{{ choice(q.name, q.text, q.options, answers[q.name]) }}{% endfor %}
+        <fieldset>
+            <legend>What did the queries find?</legend>
+            <div class="ticks">
+                {% for name, label in (("clicks", "URL clicks"), ("emails", "Similar emails")) %}
+                <label>{{ label }} <input type="number" class="field small" name="{{ name }}" min="0" max="1000000" value="{{ answers[name] if answers[name] is not none }}"></label>
+                {% endfor %}
+            </div>
+        </fieldset>
+        <fieldset>
+            <legend>What did you request?</legend>
+            <div class="ticks">
+                {% for value, label in requests.items() %}
+                <label><input type="checkbox" name="requested" value="{{ value }}"{% if value in (answers.requested or []) %} checked{% endif %}>{{ label }}</label>
+                {% endfor %}
+            </div>
+        </fieldset>
+        {{ choice("priority", "Priority", (("", "Suggested"), ("Low", "Low"), ("Medium", "Medium"), ("High", "High")), answers.priority) }}
+    </form>
+    {% set saved = disposition or {} %}
+    <div class="asks" id="said">
+        <div>
+            <label class="name" for="conclusion">Your conclusion</label>
+            <div class="line said">
+            <input type="text" id="conclusion" class="field small said" placeholder="Optional" maxlength="400" value="{{ saved.note or '' }}" autocomplete="off">
+            {% for value, name in (("TP", "True positive"), ("BTP", "Benign true positive"), ("FP", "False positive")) %}
+            <button type="button" class="copy" data-disposition="{{ value }}" aria-pressed="{{ 'true' if saved.disposition == value else 'false' }}">{{ name }}</button>
+            {% endfor %}
+            </div>
+        </div>
     </div>
-    <textarea id="ticket-note" class="ticket-note" rows="14" spellcheck="false">{{ ticket_note }}</textarea>
+    <p class="prio" role="status"><b><span id="priority">{{ priority }} Priority</span></b><span id="priority-reason">{{ priority_reason }}</span></p>
+    <p class="note" id="escalation-status" role="status"></p>
+    <p class="line new" id="edited" hidden><span>You changed the text by hand, so your new answers are not in it.</span><button type="button" class="copy" id="write-again">Write again</button></p>
+    <textarea id="escalation-text" class="write-up" aria-label="Escalation" rows="24" autocomplete="off" spellcheck="false">{{ escalation }}</textarea>
 </section>
 
 <!-- Everything else, for who wants to look closer -->
 <section class="card">
     <details>
-        <summary class="section-toggle">Details of the scan</summary>
-        <div class="section-body details">
-            {% if r.redirect_chain %}
-            <h3>Way to the page</h3>
-            <ol class="steps">{% for hop in r.redirect_chain %}<li class="url-cell">{{ hop | defang }}</li>{% endfor %}</ol>
-            {% endif %}
-
-            {% if r.threat_classifications %}
-            <h3>MITRE ATT&amp;CK techniques</h3>
-            <ul>{% for c in r.threat_classifications %}<li>{{ c.label }}: {{ c.attack_id }} {{ c.attack_name }}</li>{% endfor %}</ul>
-            {% endif %}
-
-            {% if r.feed_results %}
-            <h3>Threat feeds</h3>
-            <ul>
-                {% for f in r.feed_results | sort(attribute="display_order") | sort(attribute="matched", reverse=true) %}
-                <li><strong>{{ f.feed_name }}</strong>: {{ "match" if f.matched else "no match" }}{% if f.details %}, {{ f.details }}{% endif %}</li>
+        <summary>Details of the scan</summary>
+        {% if breakdown.version == 2 %}
+        {% if breakdown.clues %}
+        <h3>How the {{ "%.0f" | format(breakdown.score) }}% came together</h3>
+        <p>Before the first clue there is 100% doubt. Each separate kind of clue takes away a share of the doubt that is left.</p>
+        <table>
+            <thead><tr><th>Clue</th><th>Takes away</th><th>Doubt left</th></tr></thead>
+            <tbody>
+                {% for clue in breakdown.clues %}
+                <tr><td>{{ clue.label }}: {{ clue.text }}</td><td>{{ "%g" | format(clue.weight) }}%</td><td>{{ "%g" | format(clue.doubt_left) }}%</td></tr>
                 {% endfor %}
-            </ul>
-            {% endif %}
+            </tbody>
+        </table>
+        {% else %}
+        <h3>Score: {{ "%.0f" | format(breakdown.score) }} of 100</h3>
+        <p>No clue speaks against the page.</p>
+        {% endif %}
+        {% if breakdown.noted %}
+        <h3>Noted, without weight</h3>
+        <ul class="plain">{% for text in breakdown.noted %}<li>{{ text }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% for title, ok in (("What SOC Box could check", true), ("What it could not check", false)) %}
+        {% set texts = breakdown.coverage | selectattr("ok", "equalto", ok) | map(attribute="text") | list %}
+        {% if texts %}
+        <h3>{{ title }}</h3>
+        <ul class="plain">{% for text in texts %}<li>{{ text }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% endfor %}
+        {% else %}
+        <h3>Score: {{ "%.0f" | format(r.overall_score) }} of 100</h3>
+        {% endif %}
 
-            {% if r.osint_links %}
-            <h3>Look it up elsewhere</h3>
-            <ul class="lookups">
-                {% for link in r.osint_links %}
-                <li><a href="{{ link.url }}" target="_blank" rel="noopener noreferrer">{{ link.name }}</a> <span class="muted">{{ link.description }}</span></li>
-                {% endfor %}
-            </ul>
-            {% endif %}
+        {% if r.feed_results %}
+        <h3>Threat feeds</h3>
+        <ul class="plain">
+            {% for f in r.feed_results | sort(attribute="display_order") | sort(attribute="matched", reverse=true) %}
+            <li>{{ f.feed_name }}: {{ "match" if f.matched else "didn't answer" if f.answered is false else "no match" }}{% if f.details %}, {{ f.details }}{% endif %}</li>
+            {% endfor %}
+        </ul>
+        {% endif %}
 
-            <h3>Score: {{ "%.0f" | format(r.overall_score) }} of 100</h3>
-            {% if breakdown %}
-            <p class="muted">
-                Average of all checks: {{ "%.1f" | format(breakdown.composite) }}.
-                {% if breakdown.get("raised_to") is not none %}The reasons above raised it.{% endif %}
-            </p>
-            {% endif %}
-            <table class="table">
-                <thead><tr><th>Check</th><th>Points</th></tr></thead>
-                <tbody>
-                    {% for a in analyzer_rows %}
-                    <tr>
-                        <td>
-                            <details>
-                                <summary>{{ a.name }}</summary>
-                                {% if a.findings %}
-                                <ul class="findings-list">
-                                    {% for f in a.findings | sort_by_severity %}
-                                    <li><span class="severity severity-{{ f.severity }}">{{ f.severity }}</span> {{ f.description }}</li>
-                                    {% endfor %}
-                                </ul>
-                                {% else %}
-                                <p class="muted">{{ a.error_message or "Nothing found." }}</p>
-                                {% endif %}
-                            </details>
-                        </td>
-                        <td>{% if a.contribution is not none %}{{ "%.1f" | format(a.contribution) }}{% else %}<span class="muted">{{ a.status | lower }}</span>{% endif %}</td>
-                    </tr>
+        {% if r.threat_classifications %}
+        <h3>MITRE ATT&amp;CK techniques</h3>
+        <ul class="plain">{% for c in r.threat_classifications %}<li>{{ c.label }}: {{ c.attack_id }} {{ c.attack_name }}</li>{% endfor %}</ul>
+        {% endif %}
+
+        <h3>All checks</h3>
+        <ul class="plain">
+            {% for a in r.analyzer_results | selectattr("findings") %}
+            <li><details>
+                <summary>{{ a.analyzer_name }} <em>({{ a.findings | length }})</em></summary>
+                <ul class="plain">
+                    {% for f in a.findings | sort_by_severity %}
+                    <li><span class="v {{ {'critical': 'bad', 'high': 'bad', 'medium': 'unsure'}.get(f.severity, '') }}">{{ f.severity | capitalize }}:</span> {{ f.description }}</li>
                     {% endfor %}
-                </tbody>
-            </table>
-            <p class="muted">Scan {{ scan_id }}{% if ip %}, resolved IP {{ ip }}{% endif %}</p>
-        </div>
+                </ul>
+            </details></li>
+            {% endfor %}
+            {% for a in r.analyzer_results | rejectattr("findings") %}
+            <li>{{ a.analyzer_name }}: {{ a.error_message or "nothing found" }}</li>
+            {% endfor %}
+        </ul>
+
+        {% if r.osint_links %}
+        <h3>Look it up elsewhere</h3>
+        <ul class="plain">
+            {% for link in r.osint_links %}
+            <li><a href="{{ link.url }}" target="_blank" rel="noopener noreferrer">{{ link.name }}</a> <span class="note">{{ link.description }}</span></li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+        <p class="note">Scan {{ scan_id }}{% if ip %}, resolved IP {{ ip }}{% endif %}</p>
     </details>
 </section>
-
-<script>
-(function () {
-    "use strict";
-    document.getElementById("kql-form").addEventListener("submit", function (e) {
-        e.preventDefault();
-        var status = document.getElementById("kql-status");
-        var user = document.getElementById("kql-user").value.trim();
-        fetch("/api/kql/" + encodeURIComponent({{ scan_id|tojson }}) + "?user=" + encodeURIComponent(user))
-            .then(function (r) { return r.json(); })
-            .then(function (d) {
-                // The user changes only the text of the queries, not which ones there are.
-                d.kql_queries.forEach(function (q, i) {
-                    document.getElementById("kql-" + i).textContent = q.query;
-                });
-                status.textContent = user ? "Filled in" : "Everybody who clicked";
-            })
-            .catch(function () { status.textContent = "That didn't work"; });
-    });
-})();
-</script>
 {% endif %}
-
 {% endblock %}

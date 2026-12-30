@@ -94,6 +94,10 @@ _TAKEN_DOWN = re.compile(
 _CARD_FIELD = re.compile(
     r"cc-?num|card[ _-]?(?:num|no\b)|credit[ _-]?card|\bcvv\b|\bcvc\b", re.IGNORECASE,
 )
+_NATIONAL_ID = re.compile(
+    r"\b(?:cpf|ssn|curp|dni|pesel|aadhaar)\b|social[ _-]?security|national[ _-]?id\b",
+    re.IGNORECASE,
+)
 _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}")
 # An address in a script that lets a page write straight into somebody's chat
 _CHAT_BOT = re.compile(
@@ -164,25 +168,19 @@ class PageContentAnalyzer(VisitAnalyzer):
     """
 
     name = "Page Content Analysis"
-    weight = 15.0
     known: frozenset[str] = frozenset()  # words of brand names
 
     def analyze(
         self, visit: Visit, facts: list[PageFacts], config: dict[str, Any],
     ) -> AnalyzerResult:
-        """Return the findings of the screen that looks worst."""
+        """Return the findings of all screens."""
         if not facts:
             return AnalyzerResult(
-                self.name, AnalyzerStatus.ERROR, 0.0, self.weight, error_message=visit.problem,
+                self.name, AnalyzerStatus.ERROR, error_message=visit.problem,
             )
-        scores = [min(100.0, sum(f.score_contribution for f in p.findings)) for p in facts]
-        worst = scores.index(max(scores))
-        findings = list(facts[worst].findings)
-        if visit.screens[worst].action:
-            findings.append(Finding(f"Seen after: {visit.screens[worst].action}", 0.0, "info"))
-        return AnalyzerResult(
-            self.name, AnalyzerStatus.COMPLETED, scores[worst], self.weight, findings,
-        )
+        # The same finding on two screens is one finding.
+        findings = {finding.description: finding for page in facts for finding in page.findings}
+        return AnalyzerResult(self.name, AnalyzerStatus.COMPLETED, list(findings.values()))
 
     def read(self, screen: Screen, visit: Visit, config: dict[str, Any]) -> PageFacts:
         """Turn one screen into facts for the verdict and findings for the report."""
@@ -195,7 +193,6 @@ class PageContentAnalyzer(VisitAnalyzer):
         if warning is None and self._is_cloudflare_warning(soup):
             warning = Finding(
                 description="Cloudflare blocked this page as suspected phishing",
-                score_contribution=30.0,
                 severity="high",
             )
         if warning is not None:
@@ -226,6 +223,8 @@ class PageContentAnalyzer(VisitAnalyzer):
             " ".join(str(i.get(a) or "") for a in ("name", "id", "autocomplete", "placeholder"))
         ) for i in soup.find_all("input"))
         facts.free_host = on_free_host(hostname, config)
+        self._read_form(soup, facts)
+        facts.names_itself = self._names_itself(soup, facts)
         facts.form_target = self._foreign_form_target(soup, hostname, password_only=True)
         if not owned_by_brand(hostname, config):
             self._read_sign_in(soup, facts, config)
@@ -289,8 +288,37 @@ class PageContentAnalyzer(VisitAnalyzer):
             soup.find("img") is not None or bool(soup.find(style=re.compile(r"url\(")))
             or any("url(" in style.get_text() for style in soup.find_all("style"))
         )
-        # A contact form may well write to a chat. A page that is only a login has no such excuse.
-        if soup.find("textarea") is None and len(outermost(soup, "form")) < 2:
+
+    @staticmethod
+    def _names_itself(soup: BeautifulSoup, facts: PageFacts) -> bool:
+        """Does the page call itself by the name of its domain?"""
+        name = tldextract.extract(facts.host).domain.lower()
+        if len(name) < 5:
+            return False
+        title = soup.title.get_text(" ", strip=True)[:300] if soup.title else ""
+        site = soup.find("meta", property="og:site_name")
+        labels = f"{title} {str(site.get('content') or '')[:300] if site else ''}".lower()
+        return name in labels.replace(" ", "") or facts.text.lower().count(name) > 1
+
+    @staticmethod
+    def _read_form(soup: BeautifulSoup, facts: PageFacts) -> None:
+        """Note if the visitor has to give an ID number, and if a chat gets what they type."""
+        fields = [
+            i for i in soup.find_all("input", limit=_MAX_FIELDS)
+            if (i.get("type") or "text").strip().lower() in ("text", "tel", "number", "email")
+        ]
+        if not fields and not facts.asks_password:
+            return
+        words = " ".join([
+            *(str(i.get(a) or "")[:200] for i in fields
+              for a in ("name", "id", "placeholder", "aria-label")),
+            *field_labels(soup).values(),
+            facts.text if len(facts.text) < _SIGN_IN_TEXT_LENGTH else "",
+        ])
+        facts.asks_national_id = bool(fields) and _NATIONAL_ID.search(words) is not None
+        # A contact form may well write to a chat. A page that only collects data may not.
+        if soup.find("textarea") is None:
+            facts.several_forms = len(outermost(soup, "form")) > 1
             bot = _CHAT_BOT.search("\n".join(facts.scripts))
             facts.chat_bot = next(filter(None, bot.groups()), "") if bot else ""
 
@@ -450,7 +478,6 @@ class PageContentAnalyzer(VisitAnalyzer):
                     "Cloudflare blocked this page as suspected phishing "
                     f"(HTTP {status_code})"
                 ),
-                score_contribution=30.0,
                 severity="high",
             )
         if "suspected malware" in body and "cloudflare" in body:
@@ -459,7 +486,6 @@ class PageContentAnalyzer(VisitAnalyzer):
                     "Cloudflare blocked this page as suspected malware "
                     f"(HTTP {status_code})"
                 ),
-                score_contribution=30.0,
                 severity="high",
             )
 
@@ -471,7 +497,6 @@ class PageContentAnalyzer(VisitAnalyzer):
                         "Cloudflare security block detected - page flagged "
                         f"as dangerous (HTTP {status_code})"
                     ),
-                    score_contribution=25.0,
                     severity="high",
                 )
 
@@ -482,7 +507,6 @@ class PageContentAnalyzer(VisitAnalyzer):
                     "Browser/proxy blocked this page as deceptive "
                     f"(HTTP {status_code})"
                 ),
-                score_contribution=30.0,
                 severity="high",
             )
 
@@ -543,8 +567,8 @@ class PageContentAnalyzer(VisitAnalyzer):
             if has_password or has_credential_field:
                 return Finding(
                     description="Page contains a login/credential entry form",
-                    score_contribution=20.0,
-                    severity="medium",
+                    severity="low",
+                    sign="login_form",
                 )
 
         return None
@@ -570,8 +594,8 @@ class PageContentAnalyzer(VisitAnalyzer):
                 f"(in title or heading: {prominent}) but domain is "
                 f"'{tldextract.extract(hostname).domain.lower() or hostname}'"
             ),
-            score_contribution=30.0 if prominent else 10.0,
-            severity="high" if prominent else "low",
+            severity="medium" if prominent else "low",
+            sign="brand_named",
         )
 
     @staticmethod
@@ -692,8 +716,8 @@ class PageContentAnalyzer(VisitAnalyzer):
         if len(suspicious_hidden) > 5:
             return Finding(
                 description=f"Page has {len(suspicious_hidden)} hidden form fields",
-                score_contribution=10.0,
                 severity="low",
+                sign="hidden_fields",
             )
 
         return None
@@ -714,8 +738,8 @@ class PageContentAnalyzer(VisitAnalyzer):
             if parent_form is None:
                 return Finding(
                     description="Password input found outside of a form element",
-                    score_contribution=15.0,
-                    severity="medium",
+                    severity="low",
+                    sign="password_alone",
                 )
 
         return None
@@ -740,8 +764,8 @@ class PageContentAnalyzer(VisitAnalyzer):
                 f"Form submits to external domain: {target} "
                 f"(page is on {tldextract.extract(hostname).registered_domain or hostname})"
             ),
-            score_contribution=25.0,
-            severity="high",
+            severity="medium",
+            sign="form_elsewhere",
         )
 
     @staticmethod
@@ -786,8 +810,8 @@ class PageContentAnalyzer(VisitAnalyzer):
             if len(matches) >= 2:
                 return Finding(
                     description=f"Inline script accesses sensitive APIs: {', '.join(matches)}",
-                    score_contribution=15.0,
-                    severity="medium",
+                    severity="low",
+                    sign="script_apis",
                 )
 
         return None

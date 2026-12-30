@@ -71,7 +71,15 @@ def go_offline(folder: Path) -> None:
     socket.getaddrinfo, socket.gethostbyname = lookup, address
     socket.create_connection, asyncio.open_connection = connect, open_connection
     whois.whois = registration
-    dns.resolver.resolve = lambda *args, **kwargs: []
+    without_mail = {tldextract.extract(p["host"]).registered_domain
+                    for p in PAGES.values() if p.get("no_mail")}
+
+    def records(name, kind="A", **kwargs):
+        if kind == "MX" and name in without_mail:
+            raise dns.resolver.NoAnswer
+        return []
+
+    dns.resolver.resolve = records
 
 
 def practice_config() -> dict[str, Any]:
@@ -98,7 +106,7 @@ def scan(page: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
     from socbox.scanner import scan_url
 
     started = time.time()
-    report = scan_url(f"https://{page['host']}{page['path']}", config)
+    report = scan_url(f"{page.get('scheme', 'https')}://{page['host']}{page['path']}", config)
     path = page["path"].split("#")[0]
     attack = getattr(report, "attack_type", "")
     return {
@@ -110,6 +118,8 @@ def scan(page: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         "loads": sum(f" {path} " in hit and not hit.endswith(" led")
                      for hit in server.hits[page["host"]]),
         "seconds": time.time() - started,
+        "score": report.overall_score,
+        "confidence": report.confidence,
         "reason": report.recommendation,
     }
 
@@ -129,6 +139,10 @@ def summary(rows: list[dict[str, Any]]) -> str:
             typed = "" if letter == "g" else sum(r["type_right"] for r in group)
             lines.append(f"| {label} | {len(group)} | {bad} | {flag} "
                          f"| {len(group) - bad - flag} | {typed} |")
+    for label, bad in (("Attacks", True), ("Normal pages", False)):
+        scores = [r["score"] for r in rows if (r["name"][0] != "g") is bad]
+        if scores:
+            lines.append(f"\n{label}: score {min(scores):.1f} to {max(scores):.1f}")
     loads = collections.Counter(r["loads"] for r in rows)
     lines.append(f"\nTimes that a scan loaded its link: {dict(sorted(loads.items()))}")
     return "\n".join(lines)
@@ -150,7 +164,8 @@ def main() -> None:
             rows = list(pool.map(lambda page: scan(page, config), chosen))
     for r in rows:
         print(f"{r['grade']:<11} {r['name']:<44} {r['verdict']:<24} {r['type']:<12} "
-              f"{r['loads']}x {r['seconds']:4.0f}s  {r['reason'][:110]}")
+              f"{r['loads']}x {r['seconds']:4.0f}s {r['score']:5.1f} {r['confidence']:3.0f}%  "
+              f"{r['reason'][:110]}")
     print("\n" + summary(rows), flush=True)
     os._exit(0)  # the browsers belong to the worker threads, so there is nobody left to close them
 

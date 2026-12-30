@@ -17,3 +17,4 @@ class Evidence:
     proof: bool  # True decides Malicious alone, False means at least Uncertain
     reason: str  # one plain sentence, shown to the analyst
     technique: str = ""  # MITRE ATT&CK id
+    kind: str = "page"  # what it is about: "page", "file" or "feeds", see socbox.scoring.KINDS

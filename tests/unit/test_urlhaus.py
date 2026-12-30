@@ -8,8 +8,8 @@ import requests
 from socbox.config import load_config
 from socbox.feeds import urlhaus
 from socbox.feeds.urlhaus import UrlhausFeed
-from socbox.models import AnalyzerResult, AnalyzerStatus, FeedResult, RiskCategory
-from socbox.scoring import calculate_score
+from socbox.models import FeedResult, RiskCategory
+from socbox.verdict import decide
 
 
 @pytest.fixture
@@ -57,15 +57,15 @@ def test_other_addresses_of_the_host(ask) -> None:
 def test_a_refused_key_is_no_answer(ask) -> None:
     result, _ = ask("https://a-demo.com/", {}, status=403)
     assert not result.matched and result.details == "API returned status 403"
+    assert not result.answered
 
 
 @pytest.mark.parametrize("match, category", [
     ("url", RiskCategory.MALICIOUS), ("host", RiskCategory.UNCERTAIN),
 ])
 def test_what_a_match_does_to_the_score(match, category) -> None:
-    quiet = [AnalyzerResult("URL Lexical Analysis", AnalyzerStatus.COMPLETED, 5.0, 15.0)]
     feeds = [FeedResult("VirusTotal", False), FeedResult("URLhaus", True, "", {"match": match})]
-    assert calculate_score(quiet, feeds, load_config())[1] is category
+    assert decide([], feeds, [], None, "", load_config()).category is category
 
 
 def test_a_file_counts_only_with_a_name(monkeypatch) -> None:

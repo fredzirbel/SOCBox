@@ -16,7 +16,7 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -72,7 +72,12 @@ _MAX_REQUESTS = 1000
 _MAX_TEXTS = 20
 _MAX_TEXT = 10_000
 _MAX_BODY = 2000
+_COMMENT_HOSTS = (".disqus.com",)  # nobody else can publish pages there
 _MAX_FRAMES = 10
+_MAX_PATH = 30
+
+# What led to a page, see Visit.path
+_REDIRECT, _SCRIPT = "Redirect", "Script redirect"
 
 # Response headers that say something about the server behind a request
 _HEADERS = re.compile(r"content-(?:type|disposition|length)|location|server|x-azure-ref"
@@ -402,12 +407,15 @@ class Visit:
     landing: int = 0  # the number of the screen that the link led to
     # Pages from the pasted link to the landing page. They have all their headers.
     hops: list[Request] = field(default_factory=list)
+    # Addresses after the landing page, each with what led to it
+    later: list[tuple[str, str]] = field(default_factory=list)
     requests: list[Request] = field(default_factory=list)
     downloads: list[Download] = field(default_factory=list)
     clipboard: list[str] = field(default_factory=list)
     external_apps: list[str] = field(default_factory=list)  # such as search-ms:query=...
     captcha: str = ""  # "solved", or "closed" if a person was asked in vain
     problem: str = ""  # why the page could not be seen, or not to the end
+    dead_step: str = ""  # the last action, if nothing came of it
     folder: str = ""  # holds the downloads
 
     @property
@@ -427,10 +435,36 @@ class Visit:
             chain.append(hop.url)
         return chain if len(chain) > 1 else []
 
+    @property
+    def path(self) -> list[dict[str, str]]:
+        """All pages after the pasted link, also those that SOC Box clicked its way to."""
+        return way_from(
+            self.url,
+            [*((hop.url, _SCRIPT if hop.how == "script" else _REDIRECT) for hop in self.hops),
+             (self.landing_url, _SCRIPT), *self.later],
+            {file.url for file in self.downloads},
+        )
+
     def clean_up(self) -> None:
         """Delete the downloaded files."""
         if self.folder:
             shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def way_from(
+    link: str, steps: Iterable[tuple[str, str]], files: Collection[str] = (),
+) -> list[dict[str, str]]:
+    """Return ``url`` and ``how`` of each page after *link*, without steps that lead nowhere."""
+    path = [{"url": link, "how": ""}]
+    for url, how in steps:
+        url = url.removeprefix("blob:")
+        if is_trivial_redirect(path[-1]["url"], url):
+            path[-1]["url"] = url
+        else:
+            path.append({"url": url, "how": how})
+    if len(path) > 1:
+        path[-1]["how"] += ", the file" if path[-1]["url"] in files else ", final page"
+    return path[1:_MAX_PATH] + path[_MAX_PATH:][-1:]
 
 
 def is_trivial_redirect(from_url: str, to_url: str) -> bool:
@@ -475,6 +509,7 @@ def open_link(
         visitor.run()
     except Exception as exc:
         logger.warning("The visit to %s ended early: %s", url, exc)
+        visit.dead_step = visitor.action
     finally:
         visitor.close()
     if visitor.stuck or visitor.watchdog.fired:
@@ -577,6 +612,7 @@ class _Visitor:
         self.interactive = interactive
         self.human_present = human_present
         self.action = ""
+        self.acted = False  # the next page is the answer to the action
         self.landed = False
         self.gate_seen = False
         self.look: list = []  # what the last screen showed
@@ -679,6 +715,15 @@ class _Visitor:
                     else "script" if self.visit.hops else "link"
                 )
                 self.visit.hops.append(record)
+            elif self.landed:
+                self._note_page(record.url, _REDIRECT if request.redirected_from else "")
+
+    def _note_page(self, url: str, how: str = "") -> None:
+        """Note a page after the landing page. Without *how*, the action or a script led there."""
+        if url.startswith(("http", "blob:")) and len(self.visit.later) < _MAX_REQUESTS:
+            how = how or (self.action if self.acted else _SCRIPT)
+            self.visit.later.append((readable_url(url), how))
+            self.acted = False
 
     def _keep_request(self, record: Request) -> None:
         if len(self.visit.requests) < _MAX_REQUESTS:
@@ -847,6 +892,7 @@ class _Visitor:
         """Return the page and its visible frames, without what others put into it.
 
         A PayPal button or a CAPTCHA doesn't make a page look like PayPal or Google.
+        A comment box has its own login, which isn't the login of the page.
         """
         frames = [self.page.main_frame]
         self.frame_missing = False
@@ -854,7 +900,7 @@ class _Visitor:
             if len(frames) > _MAX_FRAMES:
                 break
             host = urlparse(readable_url(frame.url)).hostname or ""
-            if owned_by_brand(host, self.config) or any(
+            if f".{host}".endswith(_COMMENT_HOSTS) or owned_by_brand(host, self.config) or any(
                 part in frame.url for parts in CAPTCHA_SIGNATURES.values() for part in parts
             ):
                 continue
@@ -909,7 +955,9 @@ class _Visitor:
         )
         self.visit.screens.append(screen)
         self.stuck = self.stuck or self.frame_missing
-        if not self.landed:
+        if self.landed:
+            self._note_page(self.page.url)
+        else:
             self.visit.landing = len(self.visit.screens) - 1
         if self.screenshot_dir:
             host = re.sub(r"[^a-z0-9-]", "_", urlparse(self.visit.url).hostname or "unknown")
@@ -1035,6 +1083,7 @@ class _Visitor:
             before = len(self.visit.clipboard) + len(self.visit.external_apps)
             windows = len(self.context.pages)
             self.changed = time.monotonic()
+            self.acted = True
             self._act(step, settings)
             gated = self._settle_after_step(windows)
             new_screen = self._add_screen()
@@ -1043,9 +1092,12 @@ class _Visitor:
                 break
             # With a file in hand there is nothing more to get. And a page that
             # does not react won't do so next time.
-            if self.visit.downloads or not (
+            if self.visit.downloads:
+                break
+            if not (
                 new_screen or len(self.visit.clipboard) + len(self.visit.external_apps) > before
             ):
+                self.visit.dead_step = self.action
                 break
 
     def _settle_after_step(self, windows: int) -> bool:

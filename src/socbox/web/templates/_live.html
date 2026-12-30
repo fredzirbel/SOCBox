@@ -1,0 +1,34 @@
+{# A running scan: its steps, the screens and the CAPTCHA viewer. The finished page follows. #}
+<section id="progress" data-scan-id="{{ scan_id }}" data-bulk-id="{{ bulk_id }}">
+    <h1>Scanning</h1>
+    <p class="lead" id="progress-text" role="status">SOC Box opens the link like a visitor would.</p>
+</section>
+
+<section class="card viewer new" id="viewer" hidden>
+    <h2>Solve the challenge to continue</h2>
+    <p>A CAPTCHA blocks this scan. Solve it here in the live browser, and the scan goes on by itself. If the page has a button to continue, click it too. Never type a real password.</p>
+    <iframe title="Live browser: solve the CAPTCHA" allow="clipboard-read; clipboard-write"></iframe>
+</section>
+
+<section class="card" id="facts">
+    <ol class="steps" id="steps">
+        <li class="now">Open the link</li>
+        <li>Go on like a visitor and check the address</li>
+        <li>Judge what the page does</li>
+        <li>Write the report</li>
+    </ol>
+    <p class="mono note" id="progress-url"></p>
+</section>
+
+<section class="card new" id="screens" hidden>
+    <div class="head"><h2>What SOC Box sees</h2></div>
+    <div class="shots" id="shots"></div>
+</section>
+<template id="shot-template">
+    <div class="new"><p class="shot-label"></p><p class="mono note"></p><button type="button" class="shot"><img alt=""></button></div>
+</template>
+
+<div class="actions">
+    <a href="/" class="pill quiet">New scan</a>
+    {% if bulk_id %}<a href="/bulk?id={{ bulk_id }}" class="pill quiet">Back to bulk scan</a>{% endif %}
+</div>

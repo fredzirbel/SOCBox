@@ -1,0 +1,4 @@
+{# The color of a verdict. The analyst's words carry the meaning, the color only helps. #}
+{% macro level(report) -%}
+{{ {"MALICIOUS": "bad", "MALICIOUS_DOWNLOAD": "bad", "UNCERTAIN": "unsure", "SUSPICIOUS_DOWNLOAD": "unsure", "NOTHING_FOUND": "fine"}.get(report.risk_category.name, "") }}
+{%- endmacro %}

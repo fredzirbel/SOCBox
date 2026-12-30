@@ -121,6 +121,7 @@ def test_a_name_that_the_network_blocks_is_looked_up_over_https(monkeypatch) -> 
 def test_a_site_cannot_hold_a_connection_that_the_client_left(monkeypatch) -> None:
     monkeypatch.setattr(egress, "_LAST_ANSWER_TIMEOUT", 0.2)
     egress.configure({"ssrf": {"allowlist": ["127.0.0.1"]}})
+    others = set(egress._connections)  # the browser of an earlier test may still have some
     with socket.create_server(("127.0.0.1", 0)) as silent:
         client = egress.TunnelSocket()
         client.connect(silent.getsockname())
@@ -130,7 +131,7 @@ def test_a_site_cannot_hold_a_connection_that_the_client_left(monkeypatch) -> No
         with site:
             assert site.recv(1) == b""  # the client's end
             deadline = time.monotonic() + 5
-            while egress._connections and time.monotonic() < deadline:
+            while egress._connections - others and time.monotonic() < deadline:
                 time.sleep(0.05)
     egress.configure({})
-    assert not egress._connections
+    assert not egress._connections - others
