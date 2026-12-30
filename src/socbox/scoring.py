@@ -15,9 +15,10 @@ from socbox.models import AnalyzerResult, AnalyzerStatus, FeedResult, RiskCatego
 
 # Default per-feed weights used when config does not specify them.
 _DEFAULT_FEED_WEIGHTS: dict[str, float] = {
-    "VirusTotal": 40.0,
-    "Google Safe Browsing": 35.0,
-    "AbuseIPDB": 25.0,
+    "VirusTotal": 35.0,
+    "Google Safe Browsing": 30.0,
+    "AbuseIPDB": 20.0,
+    "URLhaus": 15.0,
 }
 
 _THREAT_FEED_ANALYZER_NAME = "Threat Feed Integration"
@@ -286,7 +287,8 @@ def _apply_feed_floor(
       - 5+  detections → composite floor 40 (Uncertain)
       - 3+  detections → composite floor 30 (Uncertain)
 
-    A Google Safe Browsing match sets the floor to 75 (Malicious).
+    A Google Safe Browsing match sets the floor to 75 (Malicious). So does the exact
+    address in URLhaus. If URLhaus only knows other addresses of the host, it is 40.
 
     Args:
         composite: The current composite score.
@@ -315,6 +317,9 @@ def _apply_feed_floor(
         # Google lists a page only after its own check, so one match is enough.
         if fr.feed_name == "Google Safe Browsing" and fr.matched:
             composite = max(composite, 75.0)
+        if fr.feed_name == "URLhaus" and fr.matched:
+            exact = (fr.raw_response or {}).get("match") == "url"
+            composite = max(composite, 75.0 if exact else 40.0)
 
     return composite
 

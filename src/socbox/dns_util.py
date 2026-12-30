@@ -15,11 +15,26 @@ from __future__ import annotations
 import ipaddress
 import logging
 import socket
+import time
 from urllib.parse import urlparse
 
 import requests
 
 logger = logging.getLogger(__name__)
+
+# Set while scans go through a VPN: the proxy that every lookup has to take.
+# See use_proxy().
+_proxy = ""
+_known: dict[str, tuple[float, str]] = {}  # host -> (until when, address)
+_KEEP = 60  # seconds
+
+
+def use_proxy(proxy: str) -> None:
+    """Look names up over HTTPS through *proxy* only. "" = the normal way."""
+    global _proxy
+    if proxy != _proxy:
+        _proxy = proxy
+        _known.clear()
 
 
 def is_public_ip(ip: str) -> bool:
@@ -40,64 +55,75 @@ def is_public_ip(ip: str) -> bool:
     return addr.is_global and not addr.is_multicast and not addr.is_reserved
 
 
-def resolve_via_doh(hostname: str) -> str:
-    """Resolve *hostname* to an IPv4 address using public DoH endpoints.
+def is_address(host: str) -> bool:
+    """Is this an IP address, not a name?"""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
-    Queries Cloudflare then Google DNS-over-HTTPS, bypassing the system
-    resolver entirely.  This is the fallback path for hosts the local
-    resolver cannot (or refuses to) resolve.
 
-    Args:
-        hostname: A bare hostname (e.g. ``example.com``).
+def doh_answers(hostname: str, kind: str) -> list[str] | None:
+    """Ask public DNS-over-HTTPS for the *kind* records ("A", "MX", ...) of a name.
 
-    Returns:
-        The first A record found, or an empty string on failure.
+    Returns None if no server answered.
     """
-    if not hostname:
-        return ""
-
-    doh_servers = [
-        "https://cloudflare-dns.com/dns-query",
-        "https://dns.google/resolve",
-    ]
-
-    for server in doh_servers:
+    # Through the VPN the servers are named by address: looking up their names
+    # would need the DNS that this replaces. Their certificates cover both.
+    cloudflare, google = ("1.1.1.1", "8.8.8.8") if _proxy else ("cloudflare-dns.com", "dns.google")
+    number = {"A": 1, "MX": 15, "AAAA": 28}[kind]
+    for server in (f"https://{cloudflare}/dns-query", f"https://{google}/resolve"):
         try:
             resp = requests.get(
                 server,
-                params={"name": hostname, "type": "A"},
+                params={"name": hostname, "type": kind},
                 headers={"Accept": "application/dns-json"},
                 timeout=5,
+                **({"proxies": {"https": _proxy}} if _proxy else {}),
             )
             if resp.status_code != 200:
                 continue
-
             data = resp.json()
-            for answer in data.get("Answer", []):
-                if answer.get("type") == 1:  # A record
-                    ip = answer.get("data", "")
-                    if not ip:
-                        continue
-                    # SSRF guard: never return an internal address from DoH.
-                    if not is_public_ip(ip):
-                        logger.warning(
-                            "DoH (%s) returned non-public IP %s for %s - refusing",
-                            server, ip, hostname,
-                        )
-                        return ""
-                    logger.info("DoH (%s) resolved %s -> %s", server, hostname, ip)
-                    return ip
+            # 0 = found, 3 = there is no such name
+            if data.get("Status", 0) in (0, 3):
+                return [str(a["data"]) for a in data.get("Answer", []) if a.get("type") == number]
         except Exception as exc:
             logger.debug("DoH %s failed for %s: %s", server, hostname, exc)
+    return None
 
-    logger.warning("All DNS resolution methods failed for %s", hostname)
-    return ""
+
+def resolve_via_doh(hostname: str) -> str:
+    """Resolve *hostname* over HTTPS, past a local resolver that refuses to.
+
+    Returns:
+        A public address, or "" if there is none. A name with a private address
+        is refused altogether.
+    """
+    if not hostname:
+        return ""
+    until, address = _known.get(hostname, (0.0, ""))
+    if time.monotonic() < until:
+        return address
+    addresses = doh_answers(hostname, "A") or doh_answers(hostname, "AAAA") or []
+    if not addresses:
+        logger.warning("All DNS resolution methods failed for %s", hostname)
+        return ""
+    if not all(is_public_ip(a) for a in addresses):
+        logger.warning("DoH returned a non-public address for %s - refusing", hostname)
+        return ""
+    if _proxy:  # a page needs many connections to the same few hosts
+        if len(_known) > 1000:
+            _known.clear()
+        _known[hostname] = (time.monotonic() + _KEEP, addresses[0])
+    return addresses[0]
 
 
 def resolve_host(hostname: str) -> str:
     """Resolve a bare *hostname* to an IPv4 address.
 
-    Tries the system resolver first, then falls back to public DoH.
+    Tries the system resolver first, then falls back to public DoH. While scans
+    go through a VPN, it only asks DoH, through the VPN.
 
     Args:
         hostname: A bare hostname (e.g. ``example.com``).
@@ -107,6 +133,8 @@ def resolve_host(hostname: str) -> str:
     """
     if not hostname:
         return ""
+    if _proxy:
+        return hostname if is_address(hostname) else resolve_via_doh(hostname)
 
     try:
         ip = socket.gethostbyname(hostname)

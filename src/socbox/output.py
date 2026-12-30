@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
-from rich.text import Text
 
 from socbox.models import AnalyzerStatus, FeedResult, RiskCategory, ScanReport
+from socbox.web.defang import defang
+from socbox.web.ticket import KIND_NAMES, actions, defang_indicator, headline, why
 
 console = Console(force_terminal=True)
 
@@ -35,8 +37,10 @@ def render_report(report: ScanReport, verbose: bool = False) -> None:
         verbose: If True, show detailed findings for each analyzer.
     """
     console.print()
-    _render_header(report)
-    _render_score_panel(report)
+    _render_answer(report)
+    _render_steps(report)
+    if report.indicators:
+        _render_indicators(report)
     _render_breakdown_table(report, verbose)
 
     if report.redirect_chain:
@@ -46,35 +50,43 @@ def render_report(report: ScanReport, verbose: bool = False) -> None:
     if feed_matches:
         _render_feed_matches(feed_matches)
 
-    _render_recommendation(report)
     _render_screenshot_info(report)
     console.print()
 
 
-def _render_header(report: ScanReport) -> None:
-    """Render the scan header with URL and timestamp."""
-    console.print(
-        Panel(
-            f"[bold]Target:[/bold] {report.url}\n"
-            f"[bold]Scanned:[/bold] {report.timestamp}",
-            title="[bold blue]SOC Box Scan Report[/bold blue]",
-            border_style="blue",
-        )
-    )
-
-
-def _render_score_panel(report: ScanReport) -> None:
-    """Render the classification and confidence percentage."""
+def _render_answer(report: ScanReport) -> None:
+    """Render the verdict with its reasons."""
     color = CATEGORY_COLORS.get(report.risk_category, "white")
-    confidence_text = Text(f"{report.confidence:.0f}%", style=f"bold {color}")
-    category_text = Text(f"  {report.risk_category.value}", style=color)
+    sure = f" ({report.confidence:.0f}% confidence)" if report.confidence else ""
+    lines = [
+        f"[{color}]{report.risk_category.value}[/{color}]{sure}",
+        f"[bold]{escape(headline(report))}[/bold]",
+        *(f"* {escape(reason)}" for reason in why(report)),
+        "",
+        f"Link: {escape(defang(report.url))}",
+    ]
+    if report.final_url and report.final_url != report.url:
+        lines.append(f"Leads to: {escape(defang(report.final_url))}")
+    lines.append(f"Scanned: {report.timestamp}")
+    console.print(Panel("\n".join(lines), title="[bold]SOC Box[/bold]", border_style=color))
 
-    if report.confidence:
-        content = Text.assemble("Confidence: ", confidence_text, category_text)
-    else:
-        content = category_text
 
-    console.print(Panel(content, border_style=color))
+def _render_steps(report: ScanReport) -> None:
+    """Render what to do next."""
+    steps = "\n".join(f"{n}. {s['text']}" for n, s in enumerate(actions(report), 1))
+    console.print(Panel(escape(steps), title="[bold]What to do[/bold]", border_style="blue"))
+
+
+def _render_indicators(report: ScanReport) -> None:
+    """Render what to block or search for, defanged."""
+    table = Table(title="Indicators")
+    table.add_column("Kind")
+    table.add_column("Value", overflow="fold")
+    table.add_column("Note", overflow="fold")
+    for row in report.indicators:
+        table.add_row(KIND_NAMES.get(row["kind"], row["kind"]), escape(defang_indicator(row)),
+                      escape(row["note"]))
+    console.print(table)
 
 
 def _render_breakdown_table(report: ScanReport, verbose: bool) -> None:
@@ -97,13 +109,13 @@ def _render_breakdown_table(report: ScanReport, verbose: bool) -> None:
 
         if verbose:
             if result.status == AnalyzerStatus.ERROR:
-                findings_str = f"[red]Error: {result.error_message}[/red]"
+                findings_str = f"[red]Error: {escape(result.error_message)}[/red]"
             elif result.status == AnalyzerStatus.SKIPPED:
                 findings_str = f"[yellow]{result.error_message}[/yellow]"
             elif result.findings:
                 findings_str = "\n".join(
                     f"[{_severity_color(f.severity)}]"
-                    f"* {f.description}"
+                    f"* {escape(f.description)}"
                     f"[/{_severity_color(f.severity)}]"
                     for f in result.findings
                 )
@@ -118,7 +130,7 @@ def _render_breakdown_table(report: ScanReport, verbose: bool) -> None:
 
 def _render_redirect_chain(chain: list[str]) -> None:
     """Render the redirect chain if present."""
-    chain_display = " -> ".join(chain)
+    chain_display = escape(" -> ".join(map(defang, chain)))
     console.print(
         Panel(
             f"[bold]Redirect Chain ({len(chain)} hops):[/bold]\n{chain_display}",
@@ -132,25 +144,13 @@ def _render_feed_matches(feed_matches: list[FeedResult]) -> None:
     """Render threat feed matches."""
     lines = []
     for fr in feed_matches:
-        lines.append(f"[bold red]! {fr.feed_name}:[/bold red] {fr.details}")
+        lines.append(f"[bold red]! {fr.feed_name}:[/bold red] {escape(fr.details)}")
 
     console.print(
         Panel(
             "\n".join(lines),
             title="[bold red]Threat Feed Matches[/bold red]",
             border_style="red",
-        )
-    )
-
-
-def _render_recommendation(report: ScanReport) -> None:
-    """Render the recommendation panel."""
-    color = CATEGORY_COLORS.get(report.risk_category, "white")
-    console.print(
-        Panel(
-            report.recommendation,
-            title="[bold]Why[/bold]",
-            border_style=color,
         )
     )
 

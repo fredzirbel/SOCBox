@@ -22,10 +22,10 @@
     <link rel="stylesheet" href="/static/style.css?v={{ static_v }}">
     <style>
         .nav-right .nav-link {
-            color: var(--text-muted); text-decoration: none; font-weight: 600;
+            color: #a9b6c7; text-decoration: none; font-weight: 600;
             font-size: .9rem; padding: .3rem .1rem; transition: color var(--transition);
         }
-        .nav-right .nav-link:hover { color: var(--accent); }
+        .nav-right .nav-link:hover { color: var(--brand-teal); }
     </style>
 </head>
 <body>
@@ -66,24 +66,62 @@
         <p>SOC Box v0.1.0 - The SOC Analyst's Toolbox</p>
     </footer>
 
-    <!-- Screenshot lightbox (shared by streaming + static results views) -->
+    <!-- Screenshot lightbox (running and finished scans) -->
     <div id="socbox-lightbox" class="lightbox" hidden>
         <button class="lightbox-close" type="button" aria-label="Close">&times;</button>
         <img class="lightbox-img" alt="Screenshot (enlarged)">
     </div>
 
     <script>
-        // Global handlers for screenshot zoom + "copy image link". Uses event
-        // delegation so it works for both the streamed (JS) and static (Jinja)
-        // results renderings without duplicating logic.
+        // Global handlers for screenshot zoom, copy buttons and the disposition.
+        // Event delegation, so that it also works for what scripts add later.
         (function () {
             var lb = document.getElementById("socbox-lightbox");
             var lbImg = lb ? lb.querySelector(".lightbox-img") : null;
-            function closeLb() { if (lb) { lb.hidden = true; lbImg.src = ""; } }
+            var opener = null;
+            function closeLb() {
+                if (!lb || lb.hidden) return;
+                lb.hidden = true;
+                lbImg.removeAttribute("src");
+                if (opener) opener.focus();
+            }
+
+            function copyText(text) {
+                if (navigator.clipboard) return navigator.clipboard.writeText(text);
+                // Browsers offer the clipboard only over HTTPS and on localhost.
+                var box = document.createElement("textarea");
+                box.value = text;
+                document.body.appendChild(box);
+                box.select();
+                var done = document.execCommand("copy");
+                box.remove();
+                return done ? Promise.resolve() : Promise.reject();
+            }
+
+            // data-copy holds the text, data-copy-from the id of the element that has it.
+            function copyFrom(button) {
+                var from = document.getElementById(button.getAttribute("data-copy-from"));
+                var text = from ? (from.value || from.textContent) : button.getAttribute("data-copy");
+                function say(words) {
+                    var tip = button.hasAttribute("data-tooltip");
+                    var before = tip ? button.getAttribute("data-tooltip") : button.textContent;
+                    if (before === words) return;
+                    function set(t) { if (tip) button.setAttribute("data-tooltip", t); else button.textContent = t; }
+                    set(words);
+                    setTimeout(function () { set(before); }, 1500);
+                }
+                copyText(text).then(function () { say("Copied!"); }, function () { say("Copy failed"); });
+            }
 
             document.addEventListener("click", function (e) {
-                var shot = e.target.closest && e.target.closest("img.screenshot-img");
-                if (shot && lb && lbImg) { lbImg.src = shot.src; lb.hidden = false; return; }
+                var shot = e.target.closest && e.target.closest(".screenshot-zoom");
+                if (shot && lb && lbImg) {
+                    opener = shot;
+                    lbImg.src = shot.querySelector("img").src;
+                    lb.hidden = false;
+                    lb.querySelector(".lightbox-close").focus();
+                    return;
+                }
 
                 var dispBtn = e.target.closest && e.target.closest(".disp-btn");
                 if (dispBtn) {
@@ -94,39 +132,27 @@
                     fetch("/api/v1/scan/" + encodeURIComponent(sid) + "/disposition", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ disposition: dispBtn.getAttribute("data-disp") }),
+                        body: JSON.stringify({
+                            disposition: dispBtn.getAttribute("data-disp"),
+                            note: bar.querySelector(".disp-note").value,
+                        }),
                     }).then(function (r) { return r.json(); }).then(function (d) {
                         if (d.error) { if (status) status.textContent = "Error: " + d.error; return; }
                         bar.querySelectorAll(".disp-btn").forEach(function (b) {
                             b.classList.toggle("active", b === dispBtn);
                         });
-                        if (status) status.textContent = "Set: " + d.disposition.disposition;
+                        if (status) status.textContent = "Saved: " + d.disposition.disposition;
+                        // Keep what the analyst wrote into the ticket note.
+                        var note = document.getElementById("ticket-note");
+                        if (note && d.ticket_note && note.value === note.defaultValue) {
+                            note.defaultValue = note.value = d.ticket_note;
+                        }
                     }).catch(function () { if (status) status.textContent = "Error saving"; });
                     return;
                 }
 
-                var urlEl = e.target.closest && e.target.closest(".copy-url");
-                if (urlEl) {
-                    var txt = urlEl.getAttribute("data-copy") || urlEl.textContent;
-                    navigator.clipboard.writeText(txt).then(function () {
-                        var prev = urlEl.getAttribute("data-tooltip") || "Click to copy";
-                        urlEl.setAttribute("data-tooltip", "Copied!");
-                        setTimeout(function () { urlEl.setAttribute("data-tooltip", prev); }, 1500);
-                    }).catch(function () {});
-                    return;
-                }
-
-                var copyBtn = e.target.closest && e.target.closest(".copy-img-link");
-                if (copyBtn) {
-                    var path = copyBtn.getAttribute("data-img") || "";
-                    var full = path.indexOf("http") === 0 ? path : location.origin + path;
-                    navigator.clipboard.writeText(full).then(function () {
-                        var prev = copyBtn.textContent;
-                        copyBtn.textContent = "Copied!";
-                        setTimeout(function () { copyBtn.textContent = prev; }, 1500);
-                    }).catch(function () {});
-                    return;
-                }
+                var copy = e.target.closest && e.target.closest("[data-copy], [data-copy-from]");
+                if (copy) { copyFrom(copy); return; }
 
                 if (lb && !lb.hidden &&
                     (e.target === lb || e.target.closest(".lightbox-close") || e.target === lbImg)) {

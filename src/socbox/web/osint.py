@@ -14,6 +14,13 @@ def site_domain(url: str) -> str:
     return tldextract.extract(url).registered_domain or urlsplit(url).hostname or ""
 
 
+def lookup_link(kind: str, value: str) -> str:
+    """Return the VirusTotal page of an indicator, or "" if there is none."""
+    page = {"domain": "domain", "host": "domain", "ip": "ip-address",
+            "resolved ip": "ip-address", "sha256": "file"}.get(kind)
+    return f"https://www.virustotal.com/gui/{page}/{quote(value, safe='')}" if page else ""
+
+
 def generate_osint_links(
     url: str,
     domain: str,
@@ -43,7 +50,7 @@ def generate_osint_links(
         },
         {
             "name": "VirusTotal (Domain)",
-            "url": f"https://www.virustotal.com/gui/domain/{domain}",
+            "url": lookup_link("domain", domain),
             "icon_class": "vt",
             "description": "Domain reputation and history",
         },
@@ -105,7 +112,7 @@ def generate_osint_links(
                 seen_domains.add(hop_domain.lower())
                 links.append({
                     "name": "VirusTotal (Redirect Domain)",
-                    "url": f"https://www.virustotal.com/gui/domain/{hop_domain}",
+                    "url": lookup_link("domain", hop_domain),
                     "icon_class": "vt",
                     "description": f"Redirect domain: {hop_domain}",
                 })

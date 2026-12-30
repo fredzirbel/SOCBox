@@ -22,35 +22,45 @@ from urllib.parse import quote
 
 import requests as http_requests
 import uvicorn
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-from starlette.responses import StreamingResponse
+from starlette.responses import Response, StreamingResponse
 
-from socbox import store
+from socbox import egress, store
+from socbox.alert import clean_context, read_alert, refang, why_no_link
 from socbox.config import get_api_key, load_config
 from socbox.enrich import enrich_ips
 from socbox.feeds.virustotal import scanned_engine_total
+from socbox.indicators import host_of
+from socbox.models import RiskCategory, ScanReport
 from socbox.netguard import target_block_reason
 from socbox.scanner import scan_url, shutdown_browser
+from socbox.web import ticket
 from socbox.web.auth import (
+    SameOriginMiddleware,
     SecurityHeadersMiddleware,
     build_csp,
     init_auth,
     verify_auth_or_exit,
 )
 from socbox.web.defang import defang as defang_url
-from socbox.web.osint import generate_osint_links, site_domain
+from socbox.web.escalation import generate_kql_queries
+from socbox.web.osint import generate_osint_links, lookup_link, site_domain
 
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
 _WEB_DIR = Path(__file__).resolve().parent
 _PROJECT_ROOT = _WEB_DIR.parent.parent.parent
+if not (_PROJECT_ROOT / "pyproject.toml").exists():
+    # Installed as a package, as in the container. Scans saved next to the package
+    # would be lost with the next update.
+    _PROJECT_ROOT = Path.cwd()
 _SCREENSHOT_DIR = _PROJECT_ROOT / "screenshots"
 
 # ---------------------------------------------------------------------------
@@ -161,6 +171,9 @@ def _sort_by_severity(findings: list) -> list:
 
 templates.env.filters["sort_by_severity"] = _sort_by_severity
 templates.env.filters["defang"] = defang_url
+templates.env.filters["defang_indicator"] = ticket.defang_indicator
+templates.env.globals["lookup_link"] = lookup_link
+templates.env.globals["kind_names"] = ticket.KIND_NAMES
 
 
 def _filesizeformat(value: int) -> str:
@@ -215,6 +228,8 @@ app.mount("/screenshots", StaticFiles(directory=str(_SCREENSHOT_DIR)), name="scr
 # /health routes. Fail-closed validation for a real OIDC deploy runs in main().
 init_auth(app, _config)
 
+app.add_middleware(SameOriginMiddleware)
+
 # Security response headers (outermost: applies to every response, incl. auth
 # redirects/401s). Added after init_auth so it wraps the auth + session layers.
 app.add_middleware(SecurityHeadersMiddleware, csp=build_csp(_config))
@@ -226,10 +241,13 @@ _scans: dict[str, dict[str, Any]] = {}
 _bulk_scans: dict[str, dict[str, Any]] = {}
 _scans_lock = threading.RLock()
 _bulk_scans_lock = threading.RLock()
+_ID = re.compile(r"[0-9a-f]{12}")  # of a scan or a bulk session
 _CACHE_FILE = _SCREENSHOT_DIR / "scan_cache.json"
 _BULK_CACHE_FILE = _SCREENSHOT_DIR / "bulk_cache.json"
 _DB_PATH = _SCREENSHOT_DIR / "socbox.db"  # durable scans + dispositions
 _CACHE_TTL = 86400  # 24 hours in seconds
+_MAX_BULK = 50  # links in one batch
+_MAX_BULK_URL = 10_000
 
 logger = logging.getLogger(__name__)
 
@@ -250,8 +268,9 @@ def _serialize_scans() -> list[dict]:
             "scan_id": entry["scan_id"],
             "domain": entry["domain"],
             "ip": entry["ip"],
-            "screenshot_filename": entry["screenshot_filename"],
             "disposition": entry.get("disposition"),
+            "alert": entry.get("alert") or {},
+            "route": entry.get("route", ""),
             "report": asdict(entry["report"]),
         }
         # Store enum values as strings for JSON
@@ -278,8 +297,6 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
         FeedResult,
         FileDownloadInfo,
         Finding,
-        RiskCategory,
-        ScanReport,
         ThreatClassification,
     )
 
@@ -349,11 +366,15 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
                 resolved_ip=rd.get("resolved_ip", ""),
                 discovered_links=discovered_links,
                 file_download=file_download,
-                multi_screenshots=rd.get("multi_screenshots", {}) or {},
+                screens=rd.get("screens", []),
                 threat_classifications=classifications,
                 score_breakdown=rd.get("score_breakdown", {}) or {},
                 final_url=rd.get("final_url", ""),
                 page_text=rd.get("page_text", ""),
+                verdict_without_feeds=rd.get("verdict_without_feeds", ""),
+                attack_type=rd.get("attack_type", ""),
+                reasons=rd.get("reasons", []),
+                indicators=rd.get("indicators", []),
             )
 
             scans[entry["scan_id"]] = {
@@ -361,8 +382,9 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
                 "report": report,
                 "domain": entry.get("domain", ""),
                 "ip": entry.get("ip", ""),
-                "screenshot_filename": entry.get("screenshot_filename", ""),
                 "disposition": entry.get("disposition"),
+                "alert": entry.get("alert") or {},
+                "route": entry.get("route", ""),
             }
         except Exception as exc:
             logger.warning("Skipping corrupt cache entry %s: %s", entry.get("scan_id"), exc)
@@ -429,9 +451,92 @@ def _save_cache() -> None:
         logger.warning("Failed to save scan store: %s", exc)
 
 
+def _run_scan(url: str, alert: dict[str, str]) -> dict[str, Any]:
+    """Scan *url* on a worker thread that owns a browser. Return the store entry."""
+    report = scan_url(url, _config, screenshot_dir=str(_SCREENSHOT_DIR))
+    return _store_report(uuid.uuid4().hex[:12], report, alert)
+
+
+def _store_report(scan_id: str, report: ScanReport, alert: dict[str, str]) -> dict[str, Any]:
+    """Add the lookups that every report needs, keep it, and return its store entry."""
+    domain, ip = site_domain(report.url), _resolve_ip(report.url)
+    report.resolved_ip = ip
+    host = host_of(report.url)
+    if ip and ip != host and any(
+        row["kind"] in ("domain", "host") and f".{host}".endswith("." + row["value"])
+        for row in report.indicators
+    ):
+        report.indicators.append({
+            "kind": "resolved ip", "value": ip,
+            "note": f"Address of {host}. Often shared by many sites: "
+                    "search for it, but don't block it.",
+        })
+    report.osint_links = generate_osint_links(
+        report.url, domain, ip, redirect_chain=report.redirect_chain,
+    )
+    entry = {
+        "scan_id": scan_id,
+        "report": report,
+        "domain": domain,
+        "ip": ip,
+        "alert": alert,
+        "route": egress.route(),
+    }
+    with _scans_lock:
+        _scans[scan_id] = entry
+    _save_cache()
+    return entry
+
+
 # ---------------------------------------------------------------------------
 # Bulk scan session cache
 # ---------------------------------------------------------------------------
+
+
+class _InputError(Exception):
+    """The input can't be scanned. The message tells the analyst why."""
+
+    def __init__(self, message: str, **more: Any) -> None:
+        super().__init__(message)
+        self.more = more
+
+
+def _clean_bulk(data: dict[str, Any]) -> dict[str, Any]:
+    """Check a bulk session that a client sent. Everybody who opens it gets it back."""
+    bulk_id, urls, results = data.get("bulk_id"), data.get("urls"), data.get("results")
+    if not isinstance(bulk_id, str) or not _ID.fullmatch(bulk_id):
+        raise _InputError("bulk_id must be 12 characters from 0-9 and a-f")
+    urls = [str(url)[:_MAX_BULK_URL] for url in urls] if isinstance(urls, list) else []
+    results = results if isinstance(results, list) else []
+    if max(len(urls), len(results)) > _MAX_BULK:
+        raise _InputError(f"A batch can have {_MAX_BULK} links")
+    try:
+        created = datetime.fromisoformat(str(data.get("created")))
+    except ValueError:
+        created = None
+    if created is None or created.tzinfo is None:
+        created = datetime.now(timezone.utc)
+    return {
+        "bulk_id": bulk_id,
+        "urls": urls,
+        "results": [_clean_bulk_result(result) for result in results],
+        "created": created.isoformat(),
+    }
+
+
+def _clean_bulk_result(result: Any) -> dict[str, Any] | None:
+    if not isinstance(result, dict):
+        return None
+    scan_id, category = result.get("scan_id"), result.get("risk_category")
+    if scan_id and not (isinstance(scan_id, str) and _ID.fullmatch(scan_id)):
+        raise _InputError("scan_id must be 12 characters from 0-9 and a-f")
+    confidence = result.get("confidence")
+    return {
+        "scan_id": scan_id or None,
+        "risk_category": category if category in [c.value for c in RiskCategory] else None,
+        "confidence": confidence if isinstance(confidence, (int, float)) else None,
+        "error": bool(result.get("error")),
+    }
 
 
 def _load_bulk_cache() -> None:
@@ -447,8 +552,8 @@ def _load_bulk_cache() -> None:
                 try:
                     ts = datetime.fromisoformat(bs["created"])
                     if (now - ts).total_seconds() < _CACHE_TTL:
-                        _bulk_scans[bs["bulk_id"]] = bs
-                except (ValueError, TypeError, KeyError):
+                        _bulk_scans[bs["bulk_id"]] = _clean_bulk(bs)
+                except (ValueError, TypeError, KeyError, _InputError):
                     continue
         logger.info("Loaded %d cached bulk session(s) from disk.", len(_bulk_scans))
     except Exception as exc:
@@ -511,12 +616,74 @@ def _resolve_ip(url: str) -> str:
     return resolve_hostname(url)
 
 
+@app.exception_handler(_InputError)
+async def _input_error(request: Request, exc: _InputError) -> JSONResponse:
+    # "detail" is what older clients read
+    return JSONResponse({"error": str(exc), "detail": str(exc), **exc.more}, status_code=400)
+
+
+async def _json_body(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    return body if isinstance(body, dict) else {}
+
+
+def _read_input(text: Any) -> dict[str, Any]:
+    """Return the links and the alert fields of a pasted text, ready for JSON."""
+    text = text if isinstance(text, str) else ""
+    alert = read_alert(text)
+    if not alert.links:
+        raise _InputError(why_no_link(text, alert))
+    links = []
+    for link in alert.links:
+        names, pasted = alert.unpacked.get(link, ([], link))
+        links.append({
+            "url": link, "defanged": defang_url(link),
+            "pasted": pasted, "unpacked": " and ".join(names),
+        })
+    return {
+        "links": links,
+        "alert": alert.context(),
+        "left_out": [defang_url(link) for link in alert.left_out],
+    }
+
+
+def _one_link(text: Any, context: Any = None) -> tuple[str, dict[str, str]]:
+    """Read the input of any scan: return its one link and what to keep of the alert.
+
+    *context* holds the alert fields if the analyst chose the link from an alert.
+    """
+    found = _read_input(text)
+    if len(found["links"]) > 1:
+        raise _InputError(
+            f"This text holds {len(found['links'])} links, and a scan opens one. "
+            "Choose one, or send all of them to Bulk Scan.", **found,
+        )
+    link = found["links"][0]
+    _enforce_ssrf(link["url"])
+    alert = clean_context(context) if context else found["alert"]
+    if link["unpacked"]:
+        alert.update(unpacked=link["unpacked"], pasted=link["pasted"])
+    return link["url"], alert
+
+
+async def _scan_target(request: Request) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """Return the link, the alert fields and the JSON body of an API call."""
+    body = await _json_body(request)
+    # In a thread, because it looks up the host
+    url, alert = await asyncio.to_thread(_one_link, body.get("url"), body.get("alert"))
+    return url, alert, body
+
+
 def _enforce_ssrf(url: str) -> None:
     """Reject a scan whose target resolves to non-public infrastructure.
 
-    Raises HTTPException(400) so the scan never starts - covering both the
+    Raises _InputError so the scan never starts - covering both the
     requests-based analyzers and the browser.
     """
+    egress.configure(_config)  # the lookup takes the VPN too, if one is set
     cfg = _config.get("ssrf", {})
     reason = target_block_reason(
         url,
@@ -524,7 +691,7 @@ def _enforce_ssrf(url: str) -> None:
         allowlist=cfg.get("allowlist", []),
     )
     if reason:
-        raise HTTPException(status_code=400, detail=f"Blocked: {reason}")
+        raise _InputError(f"Blocked: {reason}")
 
 
 # ---------------------------------------------------------------------------
@@ -532,6 +699,8 @@ def _enforce_ssrf(url: str) -> None:
 # ---------------------------------------------------------------------------
 # Maps scan_id -> asyncio.Queue of (event_type, data) tuples for active scans.
 _active_streams: dict[str, asyncio.Queue] = {}
+# scan_id -> alert fields and route of an active scan, for its live page
+_active_inputs: dict[str, dict[str, Any]] = {}
 
 # ---------------------------------------------------------------------------
 # Transparent CAPTCHA-solve (noVNC) session tokens
@@ -583,20 +752,21 @@ def _build_view_url(token: str) -> str:
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
     """Render the home page with the URL input form."""
+    egress.configure(_config)
     with _scans_lock:
         recent = list(_scans.values())[-10:]
     recent.reverse()
     return templates.TemplateResponse(
         request,
         "index.html",
-        {"recent_scans": recent},
+        {"recent_scans": recent, "route": egress.route()},
     )
 
 
 @app.post("/scan")
 @limiter.limit(_scan_rate_limit)
-def scan(request: Request, url: str = Form(...)) -> RedirectResponse:
-    """Accept a URL, run the SOC Box scan, and redirect to results.
+def scan(request: Request, url: str = Form("")) -> Response:
+    """Accept a URL or an alert, run the SOC Box scan, and redirect to results.
 
     This is a sync handler (not async) so FastAPI runs it in a threadpool.
     The scan itself is dispatched to the dedicated worker pool executor
@@ -604,52 +774,20 @@ def scan(request: Request, url: str = Form(...)) -> RedirectResponse:
 
     Args:
         request: The incoming HTTP request.
-        url: The URL submitted via form.
+        url: The text submitted via form.
 
     Returns:
         A redirect to the results page for this scan.
     """
-    # Normalise URL scheme
-    if not url.startswith(("http://", "https://")):
-        url = f"https://{url}"
-    _enforce_ssrf(url)
+    try:
+        target, alert = _one_link(url)
+    except _InputError as exc:
+        return templates.TemplateResponse(
+            request, "error.html", {"message": str(exc)}, status_code=400,
+        )
 
-    scan_id = uuid.uuid4().hex[:12]
-
-    # Run the scan on the dedicated executor thread (browser persistence)
-    future = _scan_executor.submit(
-        scan_url,
-        url=url,
-        config=_config,
-        passive_only=False,
-        screenshot_dir=str(_SCREENSHOT_DIR),
-    )
-    report = future.result()  # Block until complete
-
-    # Resolve IP & generate OSINT links
-    domain = site_domain(url)
-    ip = _resolve_ip(url)
-
-    report.resolved_ip = ip
-    report.osint_links = generate_osint_links(url, domain, ip)
-
-    # Derive screenshot filename for the template (relative to /screenshots/)
-    screenshot_filename = ""
-    if report.screenshot_path:
-        screenshot_filename = Path(report.screenshot_path).name
-
-    with _scans_lock:
-        _scans[scan_id] = {
-            "scan_id": scan_id,
-            "report": report,
-            "domain": domain,
-            "ip": ip,
-            "screenshot_filename": screenshot_filename,
-        }
-
-    _save_cache()
-
-    return RedirectResponse(url=f"/results/{scan_id}", status_code=303)
+    entry = _scan_executor.submit(_run_scan, target, alert).result()  # Block until complete
+    return RedirectResponse(url=f"/results/{entry['scan_id']}", status_code=303)
 
 
 @app.post("/api/scan")
@@ -661,20 +799,14 @@ async def api_scan(request: Request) -> JSONResponse:
     connect to /stream/{scan_id} for real-time SSE events.
 
     Args:
-        request: The incoming HTTP request with JSON body.
+        request: The incoming HTTP request. ``url`` in its JSON body is a link or a
+            whole alert, ``alert`` the fields of an alert that the link was chosen from.
 
     Returns:
-        JSON with the scan_id.
+        JSON with the scan_id. A text with several links gives an error with a list
+        of them in ``links``.
     """
-    body = await request.json()
-    raw_url = (body.get("url") or "").strip()
-    if not raw_url:
-        return JSONResponse({"error": "URL required"}, status_code=400)
-
-    url = raw_url
-    if not url.startswith(("http://", "https://")):
-        url = f"https://{url}"
-    _enforce_ssrf(url)
+    url, alert, body = await _scan_target(request)
 
     # An analyst can solve an un-automatable CAPTCHA live only when the
     # feature is enabled AND this is a single interactive web scan (the UI
@@ -688,12 +820,13 @@ async def api_scan(request: Request) -> JSONResponse:
 
     # Resolve metadata early (fast, <1s)
     domain = site_domain(url)
-    ip = _resolve_ip(url)
+    ip = await asyncio.to_thread(_resolve_ip, url)
     osint_links = generate_osint_links(url, domain, ip)
 
     # Create event queue for this scan
     event_queue: asyncio.Queue = asyncio.Queue()
     _active_streams[scan_id] = event_queue
+    _active_inputs[scan_id] = {"alert": alert, "route": egress.route()}
 
     loop = asyncio.get_event_loop()
 
@@ -730,31 +863,9 @@ async def api_scan(request: Request) -> JSONResponse:
                 human_present=human_present,
             )
 
-            report.resolved_ip = ip
-
-            # Regenerate OSINT links now that we have the redirect chain
-            osint_final = generate_osint_links(
-                url, domain, ip,
-                redirect_chain=report.redirect_chain,
-            )
-            report.osint_links = osint_final
-
-            # Re-emit OSINT links so the streaming UI gets redirect entries
-            on_event("osint", {"links": osint_final})
-
-            screenshot_filename = ""
-            if report.screenshot_path:
-                screenshot_filename = Path(report.screenshot_path).name
-
-            with _scans_lock:
-                _scans[scan_id] = {
-                    "scan_id": scan_id,
-                    "report": report,
-                    "domain": domain,
-                    "ip": ip,
-                    "screenshot_filename": screenshot_filename,
-                }
-            _save_cache()
+            _store_report(scan_id, report, alert)
+            # Now with the pages that the link led to
+            on_event("osint", {"links": report.osint_links})
 
         except Exception as exc:
             logger.error("Scan failed for %s: %s", url, exc)
@@ -762,11 +873,11 @@ async def api_scan(request: Request) -> JSONResponse:
         finally:
             on_event("complete", {})
             # Schedule cleanup of the event queue after 60 seconds
-            loop.call_soon_threadsafe(
-                loop.call_later,
-                60,
-                lambda: _active_streams.pop(scan_id, None),
-            )
+            def forget() -> None:
+                _active_streams.pop(scan_id, None)
+                _active_inputs.pop(scan_id, None)
+
+            loop.call_soon_threadsafe(loop.call_later, 60, forget)
 
     _scan_executor.submit(run_scan)
 
@@ -844,9 +955,9 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
     """Render the full scan report page.
 
     Supports two modes:
-      - **Streaming** (``?stream=1``): renders a skeleton page that connects
-        to the SSE endpoint and progressively fills in results.
-      - **Static** (default): renders the full results page from stored data.
+      - **Streaming** (``?stream=1``): follows the running scan over SSE and
+        then goes on to the finished page.
+      - **Static** (default): renders the finished scan.
 
     Args:
         request: The incoming HTTP request.
@@ -857,8 +968,13 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
     """
     streaming = request.query_params.get("stream") == "1"
     bulk_id = request.query_params.get("bulk", "")
+    if not _ID.fullmatch(bulk_id):
+        bulk_id = ""
 
-    if streaming:
+    with _scans_lock:
+        entry = _scans.get(scan_id)
+
+    if streaming and _ID.fullmatch(scan_id):
         # Render skeleton - scan is likely still in progress
         return templates.TemplateResponse(
             request,
@@ -867,11 +983,11 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
                 "streaming": True,
                 "scan_id": scan_id,
                 "bulk_id": bulk_id,
+                "alert": (entry or _active_inputs.get(scan_id, {})).get("alert"),
+                "route": (entry or _active_inputs.get(scan_id, {})).get("route"),
             },
         )
 
-    with _scans_lock:
-        entry = _scans.get(scan_id)
     if entry is None:
         return templates.TemplateResponse(
             request,
@@ -880,29 +996,21 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
             status_code=404,
         )
 
-    # Script-safe: this is injected into a <script> block via |safe, and the
-    # report carries attacker-controlled fields (filename, classification
-    # evidence, finding text) that could otherwise break out with </script>.
-    report_json = _json_script_safe(_report_to_copydata(entry))
-
-    # Extract multi-screenshot data for the template
-    multi_ss = getattr(entry["report"], "multi_screenshots", {}) or {}
-
-    # Render-ready analyzer rows (merged with contributions, sorted by impact)
-    analyzer_rows, max_contrib = _analyzer_rows(entry["report"])
+    analyzer_rows = _analyzer_rows(entry["report"])
 
     return templates.TemplateResponse(
         request,
         "results.html",
         {
             "streaming": False,
-            "report_json": report_json,
             "bulk_id": bulk_id,
-            "multi_screenshots": multi_ss,
             "breakdown": entry["report"].score_breakdown or {},
             "analyzer_rows": analyzer_rows,
-            "max_contrib": max_contrib,
+            "headline": ticket.headline(entry["report"]),
+            "why": ticket.why(entry["report"]),
+            "queries": generate_kql_queries(entry["report"], entry.get("alert")),
             **entry,
+            **_advice(entry, str(request.base_url)),
         },
     )
 
@@ -1000,13 +1108,29 @@ async def hash_lookup(request: Request) -> JSONResponse:
 # ---------------------------------------------------------------------------
 
 
-def _serialize_report(entry: dict[str, Any]) -> dict[str, Any]:
+def _advice(entry: dict[str, Any], base: str) -> dict[str, Any]:
+    """Return what the analyst can do with the result: next steps and the ticket note.
+
+    *base* is the address of SOC Box as the client sees it, for links.
+    """
+    report, alert = entry["report"], entry.get("alert") or {}
+    return {
+        "alert": alert,
+        "actions": ticket.actions(report),
+        "ticket_note": ticket.note(
+            report, alert, generate_kql_queries(report, alert), entry.get("disposition"), base,
+        ),
+    }
+
+
+def _serialize_report(entry: dict[str, Any], base: str = "") -> dict[str, Any]:
     """Convert a scan store entry to a JSON-safe dict with defanged URLs.
 
     Shared by the REST API endpoints to avoid duplicating serialisation logic.
 
     Args:
         entry: A scan store entry dict containing the ScanReport.
+        base: The address of SOC Box as the client sees it.
 
     Returns:
         JSON-serialisable dict with enum values as strings and defanged URLs.
@@ -1027,18 +1151,22 @@ def _serialize_report(entry: dict[str, Any]) -> dict[str, Any]:
         "scan_id": entry["scan_id"],
         "domain": entry.get("domain", ""),
         "ip": entry.get("ip", ""),
+        "alert": entry.get("alert") or {},
+        "route": entry.get("route", ""),
         "report": report_dict,
+        **_advice(entry, base),
     }
 
 
 @app.get("/api/results/{scan_id}")
-async def api_results(scan_id: str) -> JSONResponse:
+async def api_results(request: Request, scan_id: str) -> JSONResponse:
     """Return completed scan results as structured JSON.
 
     Intended for SOAR playbooks, automation scripts, and the bulk scan
     "Copy All Reports" feature. Includes defanged URLs for safe sharing.
 
     Args:
+        request: The incoming HTTP request.
         scan_id: The unique scan identifier.
 
     Returns:
@@ -1052,7 +1180,7 @@ async def api_results(scan_id: str) -> JSONResponse:
             status_code=404,
         )
 
-    return JSONResponse(_serialize_report(entry))
+    return JSONResponse(_serialize_report(entry, str(request.base_url)))
 
 
 @app.post("/api/scan/sync")
@@ -1074,62 +1202,19 @@ async def api_scan_sync(request: Request) -> JSONResponse:
     Returns:
         JSON with full scan report including defanged URLs.
     """
-    body = await request.json()
-    raw_url = (body.get("url") or "").strip()
-    if not raw_url:
-        return JSONResponse({"error": "URL required"}, status_code=400)
-
-    url = raw_url
-    if not url.startswith(("http://", "https://")):
-        url = f"https://{url}"
-    _enforce_ssrf(url)
-
-    scan_id = uuid.uuid4().hex[:12]
-
-    domain = site_domain(url)
-    ip = _resolve_ip(url)
-    loop = asyncio.get_event_loop()
-
-    def run_scan():
-        """Execute the scan on the dedicated executor thread."""
-        report = scan_url(
-            url=url,
-            config=_config,
-            passive_only=False,
-            screenshot_dir=str(_SCREENSHOT_DIR),
-        )
-        report.resolved_ip = ip
-        report.osint_links = generate_osint_links(
-            url, domain, ip,
-            redirect_chain=report.redirect_chain,
-        )
-        return report
+    url, alert, _ = await _scan_target(request)
 
     try:
-        report = await loop.run_in_executor(_scan_executor, run_scan)
+        entry = await asyncio.get_event_loop().run_in_executor(
+            _scan_executor, _run_scan, url, alert,
+        )
     except Exception as exc:
         return JSONResponse(
             {"error": f"Scan failed: {exc}"},
             status_code=500,
         )
 
-    screenshot_filename = ""
-    if report.screenshot_path:
-        screenshot_filename = Path(report.screenshot_path).name
-
-    with _scans_lock:
-        _scans[scan_id] = {
-            "scan_id": scan_id,
-            "report": report,
-            "domain": domain,
-            "ip": ip,
-            "screenshot_filename": screenshot_filename,
-        }
-    _save_cache()
-
-    with _scans_lock:
-        entry = _scans[scan_id]
-    return JSONResponse(_serialize_report(entry))
+    return JSONResponse(_serialize_report(entry, str(request.base_url)))
 
 
 # ---------------------------------------------------------------------------
@@ -1147,7 +1232,7 @@ _SUGGESTED_DISPOSITION = {
 }
 
 
-def _report_to_tap(entry: dict, scan_id: str) -> dict[str, Any]:
+def _report_to_tap(entry: dict, scan_id: str, base: str = "") -> dict[str, Any]:
     """Serialize a scan entry into the TAP contract (final_url guaranteed)."""
     report = entry["report"]
     screenshot_filename = Path(report.screenshot_path).name if report.screenshot_path else ""
@@ -1172,43 +1257,11 @@ def _report_to_tap(entry: dict, scan_id: str) -> dict[str, Any]:
         "text": report.page_text or "",
         "classifications": [asdict(c) for c in report.threat_classifications],
         "recommendation": report.recommendation,
+        "attack_type": report.attack_type,
+        "reasons": report.reasons,
+        "indicators": report.indicators,
+        **_advice(entry, base),
     }
-
-
-async def _v1_run_scan(url_raw: str) -> tuple[str, dict] | tuple[None, None]:
-    """Run a scan and store it, returning (scan_id, store entry)."""
-    url = (url_raw or "").strip()
-    if not url:
-        return None, None
-    if not url.startswith(("http://", "https://")):
-        url = f"https://{url}"
-    _enforce_ssrf(url)
-
-    scan_id = uuid.uuid4().hex[:12]
-    domain = site_domain(url)
-    ip = _resolve_ip(url)
-
-    def run_scan():
-        report = scan_url(
-            url=url, config=_config, passive_only=False,
-            screenshot_dir=str(_SCREENSHOT_DIR),
-        )
-        report.resolved_ip = ip
-        report.osint_links = generate_osint_links(
-            url, domain, ip, redirect_chain=report.redirect_chain,
-        )
-        return report
-
-    report = await asyncio.get_event_loop().run_in_executor(_scan_executor, run_scan)
-    screenshot_filename = Path(report.screenshot_path).name if report.screenshot_path else ""
-    with _scans_lock:
-        _scans[scan_id] = {
-            "scan_id": scan_id, "report": report, "domain": domain,
-            "ip": ip, "screenshot_filename": screenshot_filename,
-        }
-    _save_cache()
-    with _scans_lock:
-        return scan_id, _scans[scan_id]
 
 
 async def _v1_resolve(request: Request) -> tuple[str, dict] | tuple[None, None]:
@@ -1218,11 +1271,9 @@ async def _v1_resolve(request: Request) -> tuple[str, dict] | tuple[None, None]:
         with _scans_lock:
             entry = _scans.get(sid)
         return (sid, entry) if entry else (None, None)
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    return await _v1_run_scan(body.get("url", ""))
+    url, alert, _ = await _scan_target(request)
+    entry = await asyncio.get_event_loop().run_in_executor(_scan_executor, _run_scan, url, alert)
+    return entry["scan_id"], entry
 
 
 @app.post("/api/v1/url/scan")
@@ -1232,7 +1283,7 @@ async def v1_url_scan(request: Request) -> JSONResponse:
     scan_id, entry = await _v1_resolve(request)
     if not entry:
         return JSONResponse({"error": "URL or scan_id required"}, status_code=400)
-    return JSONResponse(_report_to_tap(entry, scan_id))
+    return JSONResponse(_report_to_tap(entry, scan_id, str(request.base_url)))
 
 
 @app.post("/api/v1/url/text")
@@ -1241,7 +1292,7 @@ async def v1_url_text(request: Request) -> JSONResponse:
     scan_id, entry = await _v1_resolve(request)
     if not entry:
         return JSONResponse({"error": "URL or scan_id required"}, status_code=400)
-    tap = _report_to_tap(entry, scan_id)
+    tap = _report_to_tap(entry, scan_id, str(request.base_url))
     return JSONResponse({"scan_id": scan_id, "final_url": tap["final_url"], "text": tap["text"]})
 
 
@@ -1251,7 +1302,7 @@ async def v1_url_screenshot(request: Request) -> JSONResponse:
     scan_id, entry = await _v1_resolve(request)
     if not entry:
         return JSONResponse({"error": "URL or scan_id required"}, status_code=400)
-    tap = _report_to_tap(entry, scan_id)
+    tap = _report_to_tap(entry, scan_id, str(request.base_url))
     return JSONResponse({
         "scan_id": scan_id, "final_url": tap["final_url"], "screenshot_url": tap["screenshot_url"],
     })
@@ -1263,10 +1314,10 @@ async def v1_url_threat_intel(request: Request) -> JSONResponse:
     scan_id, entry = await _v1_resolve(request)
     if not entry:
         return JSONResponse({"error": "URL or scan_id required"}, status_code=400)
-    tap = _report_to_tap(entry, scan_id)
+    tap = _report_to_tap(entry, scan_id, str(request.base_url))
     return JSONResponse({k: tap[k] for k in (
         "scan_id", "final_url", "verdict", "suggested_disposition",
-        "score", "confidence", "classifications",
+        "score", "confidence", "classifications", "attack_type", "reasons", "indicators",
     )})
 
 
@@ -1303,7 +1354,10 @@ async def v1_set_disposition(scan_id: str, request: Request) -> JSONResponse:
         store.save_entries(_serialize_scans())
         store.set_disposition(scan_id, disp, analyst, note, at)
 
-    return JSONResponse({"scan_id": scan_id, "disposition": disp_obj})
+    answer = {"scan_id": scan_id, "disposition": disp_obj}
+    if entry is not None:
+        answer["ticket_note"] = _advice(entry, str(request.base_url))["ticket_note"]
+    return JSONResponse(answer)
 
 
 # ---------------------------------------------------------------------------
@@ -1314,77 +1368,56 @@ _jobs: dict[str, dict[str, Any]] = {}
 _jobs_lock = threading.RLock()
 
 
-def _post_webhook(url: str, payload: dict[str, Any]) -> None:
-    """Best-effort POST of a scan result to a callback URL."""
-    timeout = _config.get("notifications", {}).get("webhook_timeout", 10)
+def _post_result(callback: str, payload: dict[str, Any]) -> None:
+    """Best-effort POST of a scan result to the caller's address, or else to the admin's."""
+    settings = _config.get("notifications", {})
+    url = callback or settings.get("webhook_url", "")
+    if not url:
+        return
+    # The admin's address may be an internal one. The caller's is checked again for the
+    # connection itself, because its name can lead somewhere else by now.
+    send = egress.request if callback else http_requests.request
     try:
         # No redirects: only the address that was checked may get the result.
-        http_requests.post(url, json=payload, timeout=timeout, allow_redirects=False)
+        send(
+            "POST", url, json=payload, timeout=settings.get("webhook_timeout", 10),
+            allow_redirects=False,
+        )
     except Exception as exc:
         logger.warning("Webhook POST to %s failed: %s", url, exc)
 
 
-def _run_async_job(job_id: str, url: str, callback: str) -> None:
+def _run_async_job(job_id: str, url: str, alert: dict[str, str], callback: str) -> None:
     """Run a scan on the executor, persist it, and fire the completion webhook."""
     try:
-        if not url.startswith(("http://", "https://")):
-            url = f"https://{url}"
-        scan_id = uuid.uuid4().hex[:12]
-        domain = site_domain(url)
-        ip = _resolve_ip(url)
-        report = scan_url(
-            url=url, config=_config, passive_only=False,
-            screenshot_dir=str(_SCREENSHOT_DIR),
-        )
-        report.resolved_ip = ip
-        report.osint_links = generate_osint_links(
-            url, domain, ip, redirect_chain=report.redirect_chain,
-        )
-        sf = Path(report.screenshot_path).name if report.screenshot_path else ""
-        with _scans_lock:
-            _scans[scan_id] = {
-                "scan_id": scan_id, "report": report, "domain": domain,
-                "ip": ip, "screenshot_filename": sf, "disposition": None,
-            }
-        _save_cache()
-        with _scans_lock:
-            result = _report_to_tap(_scans[scan_id], scan_id)
+        entry = _run_scan(url, alert)
+        scan_id = entry["scan_id"]
+        result = _report_to_tap(entry, scan_id)
         with _jobs_lock:
             _jobs[job_id].update(status="done", scan_id=scan_id, result=result)
-        if callback:
-            _post_webhook(callback, {"job_id": job_id, **result})
+        _post_result(callback, {"job_id": job_id, **result})
     except Exception as exc:
         logger.error("Async job %s failed: %s", job_id, exc)
         with _jobs_lock:
             _jobs[job_id].update(status="error", error=str(exc))
-        if callback:
-            _post_webhook(callback, {"job_id": job_id, "status": "error", "error": str(exc)})
+        _post_result(callback, {"job_id": job_id, "status": "error", "error": str(exc)})
 
 
 @app.post("/api/v1/scan/async")
 @limiter.limit(_scan_rate_limit)
 async def v1_scan_async(request: Request) -> JSONResponse:
     """Queue a scan; returns a job_id. POSTs the result to callback_url on done."""
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    url = (body.get("url") or "").strip()
-    if not url:
-        return JSONResponse({"error": "URL required"}, status_code=400)
-    if not url.startswith(("http://", "https://")):
-        url = f"https://{url}"
-    _enforce_ssrf(url)
+    url, alert, body = await _scan_target(request)
 
     # A caller-supplied callback_url is an SSRF vector - SOC Box will POST to it
     # server-side. Validate it against the same guard as scan targets so it
     # can't be pointed at internal services / cloud metadata. The config
     # webhook_url is admin-set and trusted (may legitimately be internal).
-    supplied_callback = (body.get("callback_url") or "").strip()
-    if supplied_callback:
+    callback = str(body.get("callback_url") or "").strip()
+    if callback:
         cfg = _config.get("ssrf", {})
         reason = target_block_reason(
-            supplied_callback,
+            callback,
             block_private=cfg.get("block_private", True),
             allowlist=cfg.get("allowlist", []),
         )
@@ -1392,22 +1425,19 @@ async def v1_scan_async(request: Request) -> JSONResponse:
             return JSONResponse(
                 {"error": f"callback_url blocked: {reason}"}, status_code=400,
             )
-        callback = supplied_callback
-    else:
-        callback = _config.get("notifications", {}).get("webhook_url", "")
 
     job_id = uuid.uuid4().hex[:12]
     with _jobs_lock:
         _jobs[job_id] = {"job_id": job_id, "status": "running", "scan_id": None,
                          "result": None, "error": None}
     asyncio.get_event_loop().run_in_executor(
-        _scan_executor, _run_async_job, job_id, url, callback,
+        _scan_executor, _run_async_job, job_id, url, alert, callback,
     )
     return JSONResponse({"job_id": job_id, "status": "running"})
 
 
 @app.get("/api/v1/scan/{job_id}")
-async def v1_scan_job(job_id: str) -> JSONResponse:
+async def v1_scan_job(request: Request, job_id: str) -> JSONResponse:
     """Poll an async job; also resolves a completed scan_id directly."""
     with _jobs_lock:
         job = _jobs.get(job_id)
@@ -1418,28 +1448,18 @@ async def v1_scan_job(job_id: str) -> JSONResponse:
     if entry:
         return JSONResponse({
             "job_id": job_id, "status": "done", "scan_id": job_id,
-            "result": _report_to_tap(entry, job_id),
+            "result": _report_to_tap(entry, job_id, str(request.base_url)),
         })
     return JSONResponse({"error": "job not found"}, status_code=404)
-
-
-# ---------------------------------------------------------------------------
-# Report data helper (for Copy Report feature)
-# ---------------------------------------------------------------------------
 
 
 _THREAT_FEED_NAME = "Threat Feed Integration"
 
 
-def _analyzer_rows(report: Any) -> tuple[list[dict[str, Any]], float]:
-    """Merge analyzer results with their score contributions, sorted by impact.
+def _analyzer_rows(report: Any) -> list[dict[str, Any]]:
+    """Return the checks with the points that they added to the score, most points first.
 
-    Produces render-ready rows for the static results template (the streaming
-    path does the equivalent in JS). The Threat Feed analyzer's contribution is
-    its separately-blended value, not an averaged-peer score.
-
-    Returns:
-        (rows sorted by contribution desc with None last, max contribution).
+    The points of the threat feeds are blended in separately, see ``socbox.scoring``.
     """
     bd = report.score_breakdown or {}
     contrib_by_name = {a["name"]: a["contribution"] for a in bd.get("analyzers", [])}
@@ -1447,108 +1467,38 @@ def _analyzer_rows(report: Any) -> tuple[list[dict[str, Any]], float]:
 
     rows: list[dict[str, Any]] = []
     for ar in report.analyzer_results:
-        is_feed = ar.analyzer_name == _THREAT_FEED_NAME
-        contribution = feed_contrib if is_feed else contrib_by_name.get(ar.analyzer_name)
+        contribution = (
+            feed_contrib if ar.analyzer_name == _THREAT_FEED_NAME
+            else contrib_by_name.get(ar.analyzer_name)
+        )
         rows.append({
             "name": ar.analyzer_name,
             "status": ar.status.value,
             "findings": ar.findings,
             "error_message": ar.error_message,
-            "raw_score": ar.score,
-            "max_weight": ar.max_weight,
             "contribution": contribution,
-            "is_feed": is_feed,
         })
 
     rows.sort(key=lambda r: (r["contribution"] is None, -(r["contribution"] or 0.0)))
-    max_contrib = max(
-        [r["contribution"] for r in rows if r["contribution"] is not None] or [0.0]
-    )
-    return rows, max_contrib
-
-
-def _report_to_copydata(entry: dict[str, Any]) -> dict[str, Any]:
-    """Build a JSON-safe dict of report data for the Copy Report feature.
-
-    Pre-serialises findings, feeds, and file download info for safe
-    embedding as a JSON blob in the template ``<script>`` tag.
-
-    Args:
-        entry: A scan store entry dict.
-
-    Returns:
-        Dict suitable for JSON serialisation and clipboard text construction.
-    """
-    report = entry["report"]
-
-    findings = []
-    for ar in report.analyzer_results:
-        if ar.status.value == "COMPLETED":
-            for f in ar.findings:
-                findings.append({
-                    "severity": f.severity,
-                    "description": f.description,
-                    "score": f.score_contribution,
-                })
-
-    feed_data = []
-    for fr in report.feed_results:
-        feed_data.append({
-            "feed_name": fr.feed_name,
-            "matched": fr.matched,
-            "details": fr.details,
-        })
-
-    file_dl = None
-    if report.file_download and report.file_download.detected:
-        file_dl = {
-            "filename": report.file_download.filename,
-            "sha256": report.file_download.sha256,
-            "vt_detections": report.file_download.vt_detections,
-            "vt_total_engines": report.file_download.vt_total_engines,
-            "popular_threat_label": report.file_download.popular_threat_label,
-        }
-
-    return {
-        "url": report.url,
-        "defanged_url": defang_url(report.url),
-        "risk_category": report.risk_category.value,
-        "confidence": report.confidence,
-        "timestamp": report.timestamp,
-        "ip": entry.get("ip", ""),
-        "domain": entry.get("domain", ""),
-        "recommendation": report.recommendation,
-        "redirect_chain": report.redirect_chain,
-        "feed_results": feed_data,
-        "findings": findings,
-        "file_download": file_dl,
-        "threat_classifications": [asdict(c) for c in report.threat_classifications],
-    }
+    return rows
 
 
 # ---------------------------------------------------------------------------
-# KQL hunting queries (verdict/artifact-aware, auto-generated)
+# KQL hunting queries of a scan
 # ---------------------------------------------------------------------------
 
 
 @app.get("/api/kql/{scan_id}")
-async def api_kql(scan_id: str) -> JSONResponse:
-    """Return verdict- and artifact-aware KQL hunting queries for a scan.
-
-    The query set is chosen from the scan's verdict + artifacts: phishing
-    URLs get URL-click / email / sign-in queries; file downloads get endpoint
-    (Device*) queries pivoting on the file hash/name + hosting domain/IP, plus
-    the delivery queries. The escalation write-up is produced by the SOC's
-    separate investigative agent, not here.
+async def api_kql(scan_id: str, user: str | None = None) -> JSONResponse:
+    """Return the hunting queries that fit the kind of attack and its indicators.
 
     Args:
         scan_id: The unique scan identifier.
+        user: The affected user instead of the one from the alert, "" for all who clicked.
 
     Returns:
         JSON with ``kql_queries`` (list of ready-to-paste KQL queries).
     """
-    from socbox.web.escalation import generate_kql_queries
-
     with _scans_lock:
         entry = _scans.get(scan_id)
     if entry is None:
@@ -1556,18 +1506,8 @@ async def api_kql(scan_id: str) -> JSONResponse:
             {"error": "Scan not found", "scan_id": scan_id},
             status_code=404,
         )
-
-    report = entry["report"]
-    file_dl = report.file_download
-    kql_queries = generate_kql_queries(
-        domain=entry.get("domain", ""),
-        url=report.url,
-        category=report.risk_category.value,
-        file_download=asdict(file_dl) if file_dl else None,
-        resolved_ip=entry.get("ip", ""),
-    )
-
-    return JSONResponse({"kql_queries": kql_queries})
+    queries = generate_kql_queries(entry["report"], entry.get("alert"), user and user[:320])
+    return JSONResponse({"kql_queries": queries})
 
 
 # ---------------------------------------------------------------------------
@@ -1588,6 +1528,7 @@ async def bulk_page(request: Request) -> HTMLResponse:
     Returns:
         The bulk scan HTML page.
     """
+    egress.configure(_config)
     bulk_id = request.query_params.get("id", "")
     bulk_data = None
     with _bulk_scans_lock:
@@ -1602,8 +1543,17 @@ async def bulk_page(request: Request) -> HTMLResponse:
         {
             "bulk_restore": bulk_data or "null",
             "max_concurrent": _MAX_CONCURRENT_SCANS,
+            "max_links": _MAX_BULK,
+            "route": egress.route(),
         },
     )
+
+
+@app.post("/api/alert")
+async def api_alert(request: Request) -> JSONResponse:
+    """List the links and the alert fields of ``{"text": "..."}`` without scanning."""
+    body = await _json_body(request)
+    return JSONResponse(await asyncio.to_thread(_read_input, body.get("text")))
 
 
 @app.get("/api/feeds/import")
@@ -1642,21 +1592,13 @@ async def api_bulk_save(request: Request) -> JSONResponse:
     Returns:
         JSON confirmation with the bulk_id.
     """
-    body = await request.json()
-    bulk_id = body.get("bulk_id", "")
-    if not bulk_id:
-        bulk_id = uuid.uuid4().hex[:12]
-
+    body = await _json_body(request)
+    session = _clean_bulk({**body, "bulk_id": body.get("bulk_id") or uuid.uuid4().hex[:12]})
     with _bulk_scans_lock:
-        _bulk_scans[bulk_id] = {
-            "bulk_id": bulk_id,
-            "urls": body.get("urls", []),
-            "results": body.get("results", []),
-            "created": body.get("created", datetime.now(timezone.utc).isoformat()),
-        }
+        _bulk_scans[session["bulk_id"]] = session
     _save_bulk_cache()
 
-    return JSONResponse({"bulk_id": bulk_id})
+    return JSONResponse({"bulk_id": session["bulk_id"]})
 
 
 @app.get("/api/bulk/{bulk_id}")
@@ -1692,8 +1634,7 @@ _IP_RE = re.compile(
 
 def _extract_ips(text: str) -> list[str]:
     """Pull IP-looking tokens from a blob, refanging ``1[.]2[.]3[.]4`` first."""
-    refanged = (text or "").replace("[.]", ".").replace("[:]", ":")
-    return _IP_RE.findall(refanged)
+    return _IP_RE.findall(refang(text or ""))
 
 
 @app.get("/tools/ip", response_class=HTMLResponse)

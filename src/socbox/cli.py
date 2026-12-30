@@ -7,10 +7,12 @@ import sys
 import warnings
 from pathlib import Path
 
-from socbox import __version__
+from socbox import __version__, egress
+from socbox.alert import read_alert, why_no_link
 from socbox.config import load_config
 from socbox.output import render_report
 from socbox.scanner import scan_url
+from socbox.web.defang import defang
 
 
 def main() -> None:
@@ -19,7 +21,10 @@ def main() -> None:
         prog="socbox",
         description="SOC Box - The SOC Analyst's Toolbox",
     )
-    parser.add_argument("url", metavar="URL", help="The URL to analyze")
+    parser.add_argument(
+        "url", metavar="URL",
+        help="The URL to analyze, or a whole alert in quotes (- reads it from the standard input)",
+    )
     parser.add_argument(
         "-c", "--config",
         default=None,
@@ -56,10 +61,17 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    # Validate URL has a scheme
-    url = args.url
-    if not url.startswith(("http://", "https://")):
-        url = f"https://{url}"
+    text = sys.stdin.read() if args.url == "-" else args.url
+    alert = read_alert(text)
+    if len(alert.links) != 1:
+        print(
+            "\n".join(["Several links found. Scan one of them:", *map(defang, alert.links)])
+            if alert.links else why_no_link(text, alert), file=sys.stderr,
+        )
+        sys.exit(2)
+    url = alert.links[0]
+    if url in alert.unpacked:
+        print(f"Unpacked from {' and '.join(alert.unpacked[url][0])}: {defang(url)}")
 
     try:
         config = load_config(args.config)
@@ -88,6 +100,8 @@ def main() -> None:
         interactive=args.interactive,
     )
     render_report(report, verbose=args.verbose)
+    if not args.no_active:
+        print(f"Link opened from: {egress.route()}")
 
 
 if __name__ == "__main__":

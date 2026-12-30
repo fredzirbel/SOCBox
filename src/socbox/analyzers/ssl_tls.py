@@ -37,7 +37,7 @@ class SSLTLSAnalyzer(BaseAnalyzer):
     name = "SSL/TLS Certificate"
     weight = 15.0
 
-    def analyze(self, url: str, config: dict[str, Any], *, browser: Any = None) -> AnalyzerResult:
+    def analyze(self, url: str, config: dict[str, Any]) -> AnalyzerResult:
         """Retrieve and inspect the SSL certificate for the URL's host.
 
         Args:
@@ -132,10 +132,9 @@ class SSLTLSAnalyzer(BaseAnalyzer):
         context.verify_mode = ssl.CERT_NONE
 
         try:
-            address = egress.allowed_address(hostname)
-            if not address:
-                return None
-            with socket.create_connection((address, port), timeout=timeout) as sock:
+            with egress.TunnelSocket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                sock.connect((hostname, port))
                 with context.wrap_socket(sock, server_hostname=hostname) as ssock:
                     der = ssock.getpeercert(binary_form=True)
         except Exception:

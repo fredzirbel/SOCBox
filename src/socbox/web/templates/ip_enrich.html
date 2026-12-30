@@ -66,9 +66,9 @@
   "use strict";
 
   function esc(s) {
-    var el = document.createElement("span");
-    el.textContent = (s === null || s === undefined) ? "" : String(s);
-    return el.innerHTML;
+    return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, function (c) {
+      return "&#" + c.charCodeAt(0) + ";";
+    });
   }
   function defang(ip) { return String(ip || "").replace(/\./g, "[.]").replace(/:/g, "[:]"); }
 

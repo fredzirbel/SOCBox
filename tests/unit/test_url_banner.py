@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import os
-
 import pytest
-from playwright.sync_api import sync_playwright
 
-from socbox.screenshot import _annotate_suspicious_elements, _inject_url_banner
+from socbox.screenshot import _decorate, take_screenshot
 
 STRICT = (
     '<meta http-equiv="Content-Security-Policy" '
@@ -16,31 +13,37 @@ STRICT = (
 
 
 @pytest.mark.parametrize("html", ["<p>Page</p>", STRICT])
-def test_the_banner_shows_any_address_as_text(html) -> None:
+def test_the_banner_shows_any_address_as_text(html, chrome) -> None:
     address = "https://demo.test/`${document.title='owned'}`<b>x</b>'\\"
-    path = os.environ.get("SOCBOX_TEST_BROWSER")
-    with sync_playwright() as pw:
-        try:
-            shown = pw.chromium.launch(
-                **({"executable_path": path} if path else {"channel": "chrome"}),
-            )
-        except Exception as exc:
-            pytest.skip(f"no browser here: {exc}")
-        page = shown.new_page()
-        page.set_content(html)
-        _inject_url_banner(page, address, "https://short.test/a")
-        text = page.inner_text("#socbox-url-banner")
-        assert address in text
-        assert "Redirected from: https://short.test/a" in text
-        assert page.title() == ""
-        assert page.locator("#socbox-url-banner b").count() == 0
-        shown.close()
+    page = chrome.new_page()
+    page.set_content(html + "<input type=password>")
+    _decorate(page, address, "https://short.test/a")
+    text = page.inner_text("#socbox-url-banner")
+    assert address in text
+    assert "Redirected from: https://short.test/a" in text
+    assert page.title() == ""
+    assert page.locator("#socbox-url-banner b").count() == 0
+    assert "PASSWORD FIELD" in page.inner_text("#socbox-marks")
+    page.close()
 
 
-def test_a_site_without_eval_still_gets_a_picture() -> None:
+def test_nothing_stays_in_the_page_after_the_picture(chrome, tmp_path) -> None:
+    page = chrome.new_page()
+    page.set_content("<p>Verify your account</p><input type=password>")
+    assert take_screenshot(page, tmp_path / "page.png")
+    assert (tmp_path / "page.png").stat().st_size > 0
+    assert page.locator("[id^=socbox]").count() == 0
+    page.close()
+
+
+def test_a_site_without_eval_still_gets_a_picture(tmp_path) -> None:
     class _Page:
+        url = "https://a.test/"
+
         def evaluate(self, *args):
             raise RuntimeError("eval is disabled")
 
-    _inject_url_banner(_Page(), "https://a.test/", "https://a.test/")
-    assert _annotate_suspicious_elements(_Page()) == 0
+        def screenshot(self, **kwargs):
+            pass
+
+    assert take_screenshot(_Page(), tmp_path / "page.png")

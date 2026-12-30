@@ -8,9 +8,30 @@ from urllib.parse import urlparse
 
 import dns.resolver
 import tldextract
+import whois
 
+from socbox import egress, rdap
 from socbox.analyzers.base import BaseAnalyzer
+from socbox.dns_util import doh_answers, is_address
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding
+
+# The library opens its own connections. This makes them leave the same way as the scan.
+whois.NICClient.get_socket = staticmethod(egress.TunnelSocket)
+_WHOIS_TIMEOUT = 4  # seconds for each server. Many registries have switched theirs off.
+
+
+def _has_records(name: str, kind: str) -> bool:
+    """Does *name* have records of this kind? Raises if nobody could say."""
+    if egress.through_vpn():
+        answers = doh_answers(name, kind)
+        if answers is None:
+            raise OSError("no answer")
+        return bool(answers)
+    try:
+        dns.resolver.resolve(name, kind)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return False
+    return True
 
 
 class WhoisDNSAnalyzer(BaseAnalyzer):
@@ -22,7 +43,7 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
     name = "WHOIS/DNS Inspection"
     weight = 15.0
 
-    def analyze(self, url: str, config: dict[str, Any], *, browser: Any = None) -> AnalyzerResult:
+    def analyze(self, url: str, config: dict[str, Any]) -> AnalyzerResult:
         """Run WHOIS and DNS checks against the URL's domain.
 
         Args:
@@ -68,9 +89,12 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
         findings: list[Finding] = []
 
         try:
-            import whois
-
-            w = whois.whois(domain)
+            if egress.through_vpn() and is_address(domain):
+                raise ValueError("the reverse lookup of an address would not take the VPN")
+            known = None if is_address(domain) else rdap.registration(domain)
+            if known is None:  # an old registry, mostly of a country
+                answer = whois.whois(domain, timeout=_WHOIS_TIMEOUT)
+                known = answer.creation_date, str(answer.registrar or "")
         except Exception:
             findings.append(
                 Finding(
@@ -82,7 +106,7 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
             return findings
 
         # Check domain age
-        creation_date = w.creation_date
+        creation_date, registrar = known
         if isinstance(creation_date, list):
             creation_date = creation_date[0]
 
@@ -112,11 +136,10 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
                 pass
 
         # Check privacy protection (common in phishing domains)
-        registrar = str(w.registrar or "").lower()
-        if any(kw in registrar for kw in ["privacy", "proxy", "protect", "redacted"]):
+        if any(kw in registrar.lower() for kw in ["privacy", "proxy", "protect", "redacted"]):
             findings.append(
                 Finding(
-                    description=f"Domain uses privacy/proxy registration: {w.registrar}",
+                    description=f"Domain uses privacy/proxy registration: {registrar}",
                     score_contribution=5.0,
                     severity="info",
                 )
@@ -138,16 +161,7 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
 
         # Check if domain resolves at all
         try:
-            dns.resolver.resolve(hostname, "A")
-        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
-            findings.append(
-                Finding(
-                    description="Domain does not resolve (NXDOMAIN or no A record)",
-                    score_contribution=20.0,
-                    severity="high",
-                )
-            )
-            return findings
+            resolves = _has_records(hostname, "A")
         except Exception:
             findings.append(
                 Finding(
@@ -157,11 +171,22 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
                 )
             )
             return findings
+        if not resolves:
+            findings.append(
+                Finding(
+                    description="Domain does not resolve (NXDOMAIN or no A record)",
+                    score_contribution=20.0,
+                    severity="high",
+                )
+            )
+            return findings
 
         # Check for no MX records (legitimate sites usually have email)
         try:
-            dns.resolver.resolve(domain, "MX")
-        except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
+            has_mail = _has_records(domain, "MX")
+        except Exception:
+            has_mail = True  # nobody knows
+        if not has_mail:
             findings.append(
                 Finding(
                     description="Domain has no MX records (no email infrastructure)",
@@ -169,8 +194,6 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
                     severity="low",
                 )
             )
-        except Exception:
-            pass
 
         # Reverse DNS (PTR) checking was intentionally removed: it relied on the
         # OS resolver (ignoring the configured DNS servers), routinely stalled

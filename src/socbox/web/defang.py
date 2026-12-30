@@ -36,47 +36,7 @@ def defang(url: str) -> str:
     result = re.sub(r"^http://", "hxxp://", result, count=1, flags=re.IGNORECASE)
     result = re.sub(r"^ftp://", "fxp://", result, count=1, flags=re.IGNORECASE)
 
-    # Defang dots in the domain portion only (not in the path).
-    scheme_end = result.find("://")
-    if scheme_end != -1:
-        after_scheme = scheme_end + 3
-        slash_pos = result.find("/", after_scheme)
-        if slash_pos == -1:
-            # No path - defang all dots in the domain
-            domain = result[after_scheme:]
-            result = result[:after_scheme] + domain.replace(".", "[.]")
-        else:
-            domain = result[after_scheme:slash_pos]
-            path = result[slash_pos:]
-            result = result[:after_scheme] + domain.replace(".", "[.]") + path
-    else:
-        # No scheme - could be bare domain or IP.
-        slash_pos = result.find("/")
-        if slash_pos == -1:
-            result = result.replace(".", "[.]")
-        else:
-            domain = result[:slash_pos]
-            path = result[slash_pos:]
-            result = domain.replace(".", "[.]") + path
-
-    return result
-
-
-def refang(defanged: str) -> str:
-    """Reverse a defanged IOC back to a live URL.
-
-    Useful for internal processing when a defanged string needs
-    to be used for actual network operations.
-
-    Args:
-        defanged: A defanged URL/domain/IP string.
-
-    Returns:
-        The re-fanged (live) URL.
-    """
-    result = defanged
-    result = re.sub(r"^hxxps://", "https://", result, count=1, flags=re.IGNORECASE)
-    result = re.sub(r"^hxxp://", "http://", result, count=1, flags=re.IGNORECASE)
-    result = re.sub(r"^fxp://", "ftp://", result, count=1, flags=re.IGNORECASE)
-    result = result.replace("[.]", ".")
-    return result
+    # Only the dots of the host, and only those that aren't defanged yet
+    scheme, separator, rest = result.partition("://") if "://" in result[:10] else ("", "", result)
+    host = re.match(r"[^/?#]*", rest)[0]
+    return scheme + separator + re.sub(r"(?<!\[)\.(?!\])", "[.]", host) + rest[len(host):]

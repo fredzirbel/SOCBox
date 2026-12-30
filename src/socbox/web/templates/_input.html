@@ -1,0 +1,13 @@
+{# Where the scanned link came from: the alert, a wrapped link, and the way out. #}
+{% set fields = [
+    ("Affected user", alert.user), ("Sender", alert.sender), ("Sender IP", alert.sender_ip),
+    ("Subject", alert.subject), ("Unpacked from", alert.unpacked),
+    ("Link in the alert", alert.pasted | defang if alert.pasted else ""), ("Connection", route),
+] if alert else [("Connection", route)] %}
+{% if fields | selectattr(1) | list %}
+<dl class="scan-input">
+    {% for name, value in fields if value %}
+    <div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>
+    {% endfor %}
+</dl>
+{% endif %}

@@ -5,53 +5,40 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import threading
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
+import tldextract
 from playwright.sync_api import Browser, Playwright, sync_playwright
 
 from socbox import egress
-from socbox.analyzers import ALL_ANALYZERS
-from socbox.browser import (
-    launch_browser,
-    reset_solved_state,
-    set_action_notifier,
-    set_human_present,
-    set_interactive_mode,
-    set_solve_timeout_ms,
-)
+from socbox.analyzers import ADDRESS_ANALYZERS, VISIT_ANALYZERS
+from socbox.analyzers.page_content import PageContentAnalyzer
+from socbox.browser import launch_browser
 from socbox.classification import classify
+from socbox.detectors import aitm, malware, oauth, phishing
+from socbox.indicators import collect, host_of
 from socbox.models import (
     AnalyzerResult,
     AnalyzerStatus,
+    FeedResult,
     PageFacts,
     ScanReport,
 )
 from socbox.scoring import score_breakdown
-from socbox.screenshot import capture_multi_screenshots, capture_screenshot
-from socbox.verdict import decide, decide_without_feeds
+from socbox.verdict import decide, outside_evidence
+from socbox.visit import EventCallback, Screen, Visit, open_link, screenshots
 
 logger = logging.getLogger(__name__)
 
-# Type alias for the optional streaming callback.
-# Signature: on_event(event_type: str, data: dict) -> None
-EventCallback = Callable[[str, dict], None] | None
+# How many points make a finding about an address a second sign against a page
+# (raw IP address, lookalike name, new domain, ...).
+_ADDRESS_SIGN_POINTS = 15.0
 
-# Analyzers that need a Playwright browser - must run on the Playwright thread.
-_BROWSER_ANALYZERS = {
-    "Page Content Analysis",
-    "Link Discovery Analysis",
-}
-
-# Analyzers that start in the thread pool (requests-based) but need a
-# browser fallback when requests is blocked (Cloudflare, bot-gating, etc.).
-# These run on the main Playwright thread AFTER all browser analyzers finish,
-# so they don't block the concurrent thread pool but still get the browser.
-_DEFERRED_BROWSER_ANALYZERS = {
-    "Download Analysis",
-}
+# The one analyzer that needs no network
+_PASSIVE = "URL Lexical Analysis"
 
 # Config key mapping for analyzer weights.
 _ANALYZER_WEIGHT_KEYS = {
@@ -103,17 +90,14 @@ def _get_browser(interactive: bool = False) -> tuple[Playwright, Browser]:
             _close_thread_browser()
             pw = browser = None
         else:
-            try:
-                # Health check - access a property to see if the browser is alive
-                _ = browser.contexts
+            if browser.is_connected():
                 return pw, browser
-            except Exception:
-                logger.warning("Thread-local browser is dead, restarting…")
-                _close_thread_browser()
-                pw = browser = None
+            logger.warning("Thread-local browser is dead, restarting…")
+            _close_thread_browser()
+            pw = browser = None
 
     pw = sync_playwright().start()
-    browser = launch_browser(pw, interactive=interactive)
+    browser = launch_browser(pw.chromium, interactive=interactive)
     _tls.pw = pw
     _tls.browser = browser
     _tls.interactive = interactive
@@ -138,6 +122,8 @@ def _close_thread_browser() -> None:
         except Exception:
             pass
         _tls.browser = None
+        with _all_browsers_lock:
+            _all_browsers[:] = [entry for entry in _all_browsers if entry[1] is not browser]
 
     if pw is not None:
         try:
@@ -165,39 +151,6 @@ def shutdown_browser() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Event helpers (for SSE streaming)
-# ---------------------------------------------------------------------------
-
-def _emit(on_event: EventCallback, event_type: str, data: dict) -> None:
-    """Safely invoke the optional streaming callback.
-
-    Args:
-        on_event: The callback, or None.
-        event_type: The SSE event name (e.g. "analyzer", "score").
-        data: JSON-serialisable payload.
-    """
-    if on_event is not None:
-        try:
-            on_event(event_type, data)
-        except Exception as exc:
-            logger.debug("Event callback failed for %s: %s", event_type, exc)
-
-
-def _serialize_result(result: AnalyzerResult) -> dict:
-    """Convert an AnalyzerResult to a JSON-safe dict.
-
-    Args:
-        result: The analyzer result dataclass.
-
-    Returns:
-        Dict with enum values converted to strings.
-    """
-    d = asdict(result)
-    d["status"] = result.status.value
-    return d
-
-
-# ---------------------------------------------------------------------------
 # Main scan entry point
 # ---------------------------------------------------------------------------
 
@@ -210,20 +163,17 @@ def scan_url(
     interactive: bool = False,
     human_present: bool = False,
 ) -> ScanReport:
-    """Run all analyzers against the URL and produce a ScanReport.
+    """Open the link once, run all checks and produce a ScanReport.
 
-    Non-browser analyzers run concurrently in a thread pool while
-    browser-dependent analyzers share a single Playwright browser and
-    run sequentially (Playwright's sync API is greenlet-bound).
-
-    The browser is **persistent** across scans - it is created on the
-    first call and reused thereafter, eliminating 2-5 seconds of launch
-    overhead per scan.
+    The checks of the pasted address (name, domain, certificate, feeds) start at
+    once in a thread pool, while this thread opens the link in the browser. If
+    the link leads to another domain, they run for that one too. Everything else
+    reads the recording of the visit.
 
     Args:
         url: The URL to analyze.
         config: The loaded SOC Box configuration dictionary.
-        passive_only: If True, run lexical-only mode (no network/browser analyzers).
+        passive_only: If True, only look at the address itself (no network).
         screenshot_dir: Directory to save screenshots. Empty string disables.
         on_event: Optional callback for streaming events (SSE).
         interactive: If True, run the browser on-screen and pause on an
@@ -237,366 +187,248 @@ def scan_url(
     Returns:
         A completed ScanReport with scores and findings.
     """
-    # These browser behaviours are thread-local, set per scan (the scan's
-    # browser work runs on this thread). Reset any solved-CAPTCHA state from a
-    # previous scan so cookies never leak across URLs.
-    set_interactive_mode(interactive)
-    set_human_present(human_present)
-    set_solve_timeout_ms(
-        config.get("interactive", {}).get("session_timeout_ms", 180_000)
-    )
-    reset_solved_state()
     egress.configure(config)
-    # Emit "action_required" to the stream when a scan hits a CAPTCHA gate, so
-    # the web UI can desktop-notify the analyst + open the live solver. No-op
-    # for headless/agent scans.
-    set_action_notifier(
-        (lambda info: _emit(on_event, "action_required", info)) if on_event else None
-    )
 
-    passive_allowed_analyzers = {
-        # Passive mode is lexical-only: no HTTP/DNS/feed/browser/download calls.
-        "URL Lexical Analysis",
-    }
+    def emit(event_type: str, data: dict) -> None:
+        if on_event is not None:
+            try:
+                on_event(event_type, data)
+            except Exception as exc:
+                logger.debug("Event callback failed for %s: %s", event_type, exc)
 
-    scoring_weights = config.get("scoring", {}).get("weights", {})
+    def emit_result(result: AnalyzerResult) -> None:
+        emit("analyzer", {"result": {**asdict(result), "status": result.status.value}})
 
-    # Separate analyzers into three groups:
-    # 1. thread_analyzers: fully thread-safe, run in parallel thread pool
-    # 2. browser_analyzers: need Playwright, run sequentially on main thread
-    # 3. deferred_analyzers: run in thread pool first (requests-based) but
-    #    get a browser-fallback pass on the main thread afterward
-    thread_analyzers: list[Any] = []
-    browser_analyzers: list[Any] = []
-    deferred_analyzers: list[Any] = []
-    skipped_results: list[AnalyzerResult] = []
+    visit = Visit(url, problem="The page was not opened (passive scan).")
+    skipped = "Skipped (passive-only mode: network/browser analyzers disabled)"
+    if not passive_only and (problem := egress.vpn_problem()):
+        # Better no scan than one from the home address.
+        passive_only = True
+        visit.problem, skipped = problem, "Skipped: the VPN proxy doesn't answer"
+    active = [cls for cls in ADDRESS_ANALYZERS if not passive_only or cls.name == _PASSIVE]
+    with concurrent.futures.ThreadPoolExecutor(2 * len(ADDRESS_ANALYZERS)) as pool:
+        def job(cls: Any, address: str) -> tuple[Any, AnalyzerResult]:
+            answer = _run(cls, config, address, config)
+            if address == url:
+                emit_result(answer[1])
+            return answer
 
-    for analyzer_cls in ALL_ANALYZERS:
-        analyzer = analyzer_cls()
+        def check(address: str) -> list[concurrent.futures.Future]:
+            return [pool.submit(job, cls, address) for cls in active]
 
-        # Apply configured analyzer weights so scoring policy lives in config,
-        # not hard-coded class constants.
-        weight_key = _ANALYZER_WEIGHT_KEYS.get(analyzer.name)
-        if weight_key is not None:
-            configured_weight = scoring_weights.get(weight_key)
-            if isinstance(configured_weight, (int, float)):
-                analyzer.weight = float(configured_weight)
-
-        if passive_only and analyzer.name not in passive_allowed_analyzers:
-            skipped_results.append(
-                AnalyzerResult(
-                    analyzer_name=analyzer.name,
-                    status=AnalyzerStatus.SKIPPED,
-                    score=0.0,
-                    max_weight=analyzer.weight,
-                    error_message=(
-                        "Skipped (passive-only mode: network/browser analyzers disabled)"
-                    ),
-                )
+        checks = {_domain(url): check(url)}
+        if not passive_only:
+            try:
+                _pw, browser = _get_browser(interactive=interactive)
+            except Exception as exc:
+                logger.warning("Failed to get browser: %s", exc)
+                browser = None
+            visit = open_link(
+                url, config, browser, screenshot_dir=screenshot_dir, on_event=emit,
+                interactive=interactive, human_present=human_present,
             )
-        elif analyzer.name in _BROWSER_ANALYZERS:
-            browser_analyzers.append(analyzer)
-        elif analyzer.name in _DEFERRED_BROWSER_ANALYZERS:
-            deferred_analyzers.append(analyzer)
-        else:
-            thread_analyzers.append(analyzer)
+            # A tracker or a hacked site often only leads to the page that counts.
+            if _domain(visit.landing_url) not in checks:
+                checks[_domain(visit.landing_url)] = check(visit.landing_url)
+        answers = {domain: [f.result() for f in futures] for domain, futures in checks.items()}
 
-    # Get or create the persistent shared browser
-    shared_browser = None
+    if len(answers) > 1:
+        for domain, pairs in answers.items():
+            for analyzer, result in pairs:
+                _name_domain(domain, result, getattr(analyzer, "last_feed_results", []))
+    results = [_merge([result for _, result in same]) for same in zip(*answers.values())]
+    feeds = _merge_feeds([
+        feed for pairs in answers.values() for analyzer, _ in pairs
+        for feed in getattr(analyzer, "last_feed_results", [])
+    ])
+    if len(answers) > 1:
+        for result in results:
+            emit_result(result)
+    emit("feed_results", {"feeds": [asdict(f) for f in feeds]})
+
+    pages = [_read_screen(screen, visit, config) for screen in visit.screens]
+    for page in pages:
+        # The page's own address counts first, then the one that was pasted.
+        for domain in (_domain(f"https://{page.host}"), _domain(url)):
+            _note_address(page, [result for _, result in answers.get(domain, [])])
+
+    links, file = [], None
     if not passive_only:
         try:
-            _pw, shared_browser = _get_browser(interactive=interactive)
-        except Exception as exc:
-            logger.warning("Failed to get browser: %s", exc)
-
-    # Run thread-safe analyzers in parallel AND browser analyzers
-    # sequentially, overlapping the two groups.
-    # Screenshot capture is folded into this call (after Page Content).
-    scan_meta = _run_all_analyzers(
-        thread_analyzers, browser_analyzers,
-        url, config, shared_browser,
-        screenshot_dir=screenshot_dir,
-        passive_only=passive_only,
-        on_event=on_event,
-    )
-
-    # Deferred analyzers run on the main thread with the browser after
-    # all other analyzers have finished.  This gives them access to
-    # the shared Playwright browser without blocking the thread pool.
-    for analyzer in deferred_analyzers:
-        da_analyzer, da_result = _run_analyzer(
-            analyzer, url, config, shared_browser,
+            for cls in VISIT_ANALYZERS:
+                analyzer, result = _run(cls, config, visit, pages, config)
+                results.append(result)
+                emit_result(result)
+                links = getattr(analyzer, "links", links)
+                file = getattr(analyzer, "file", file)
+        finally:
+            visit.clean_up()
+    if file is not None:
+        emit("file_download", {"info": asdict(file)})
+    ran = {r.analyzer_name for r in results}
+    results += [
+        AnalyzerResult(
+            cls.name, AnalyzerStatus.SKIPPED, 0.0, _weight(cls, config),
+            error_message=skipped,
         )
-        scan_meta["analyzer_results"].append(da_result)
-        _extract_metadata(da_analyzer, da_result, scan_meta)
-        _emit(on_event, "analyzer", {"result": _serialize_result(da_result)})
+        for cls in [*ADDRESS_ANALYZERS, *VISIT_ANALYZERS] if cls.name not in ran
+    ]
 
-        # Emit specialised events for deferred analyzers
-        if da_analyzer.name == "Download Analysis" and scan_meta.get("file_download"):
-            _emit(on_event, "file_download", {
-                "info": asdict(scan_meta["file_download"]),
-            })
-
-    analyzer_results = skipped_results + scan_meta["analyzer_results"]
-
-    screenshot_path = scan_meta.get("screenshot_path", "")
-
-    page_facts: PageFacts = scan_meta["page_facts"]
-    if passive_only:
-        page_facts.problem = "The page was not opened (passive scan)."
-
-    # Name the attack techniques (ClickFix, encoded command, phishing, ...).
-    # The verdict uses them, so they come first.
-    classifications = classify(
-        url=url,
-        page_text=page_facts.text,
-        scripts=page_facts.scripts,
-        findings=[f for r in analyzer_results for f in r.findings],
-        file_download=scan_meta.get("file_download"),
-        redirect_chain=scan_meta.get("redirect_chain", []),
-    )
+    landing = pages[visit.landing] if pages else PageFacts()
+    if any(not page.problem for page in pages[visit.landing + 1:]):
+        landing.problem = ""  # the visit got past the check in front of the site
+    landing.problem = landing.problem or visit.problem
+    if file is not None and file.harmless and not pages:
+        landing.problem = ""  # SOC Box saw all that there is: the file
+    evidence = [
+        # Of the proofs, the first one names the attack.
+        *aitm.detect(visit, pages, config),
+        *oauth.detect(visit, pages, config),
+        *phishing.detect(visit, pages, config),
+        *malware.detect(visit, pages, config, file),
+    ]
     verdict = decide(
-        analyzer_results, scan_meta["feed_results"], page_facts,
-        classifications, scan_meta.get("file_download"), config,
+        results, feeds, [*outside_evidence(pages, file), *evidence], file, landing.problem, config,
+    )
+    if pages and visit.problem and verdict.reason != visit.problem:
+        verdict.reasons.append(visit.problem)
+    # What SOC Box says by itself, as if nobody else knew the page yet. The live test
+    # uses it: a page that VirusTotal lists says little about how well SOC Box
+    # recognizes new ones.
+    own_verdict = decide(
+        [r for r in results if r.analyzer_name != "Threat Feed Integration"], [], evidence, file,
+        landing.problem or landing.blocked_as, config,
     )
 
-    own_verdict = decide_without_feeds(
-        analyzer_results, page_facts, classifications, scan_meta.get("file_download"), config,
-    )
-
-    # Capture multi-screenshots (initial + CTA click)
-    multi_screenshots: dict[str, str | None] = {
-        "initial": None,
-        "initial_url": None,
-        "cta": None,
-        "cta_url": None,
-        "cta_text": None,
-    }
-    if screenshot_dir and not passive_only:
-        try:
-            multi_screenshots = capture_multi_screenshots(
-                url, Path(screenshot_dir), config, browser=shared_browser,
-            )
-            _emit(on_event, "multi_screenshots", multi_screenshots)
-        except Exception as exc:
-            logger.error("Multi-screenshot capture failed: %s", exc)
+    # Name the attack techniques of each screen (ClickFix, encoded command, phishing, ...).
+    classifications = list({
+        technique.id: technique for page in pages for technique in classify(
+            page_text=page.text, scripts=page.scripts, findings=page.findings, file_download=file,
+            attacks={e.type for e in evidence},
+        )
+    }.values())
 
     # Per-analyzer contribution breakdown for the analyst-facing table.
-    breakdown = score_breakdown(
-        analyzer_results, scan_meta["feed_results"], config,
-    )
+    breakdown = score_breakdown(results, feeds, config)
     breakdown["raised_to"] = (
         verdict.score if verdict.score > breakdown["composite"] + 0.05 else None
     )
-
-    # Emit final score event
-    _emit(on_event, "score", {
+    emit("score", {
         "overall_score": verdict.score,
         "confidence": verdict.confidence,
         "risk_category": verdict.category.value,
         "recommendation": verdict.reason,
+        "attack_type": verdict.attack_type,
+        "reasons": verdict.reasons,
     })
+    emit("classifications", {"classifications": [asdict(c) for c in classifications]})
+    emit("score_breakdown", breakdown)
 
-    _emit(on_event, "classifications", {
-        "classifications": [asdict(c) for c in classifications],
-    })
-
-    _emit(on_event, "score_breakdown", breakdown)
-
+    pictures = screenshots(visit)
     return ScanReport(
         url=url,
         overall_score=verdict.score,
         risk_category=verdict.category,
         confidence=verdict.confidence,
-        analyzer_results=analyzer_results,
-        feed_results=scan_meta["feed_results"],
-        redirect_chain=scan_meta["redirect_chain"],
+        analyzer_results=results,
+        feed_results=feeds,
+        redirect_chain=visit.redirect_chain,
         recommendation=verdict.reason,
         timestamp=datetime.now(timezone.utc).isoformat(),
-        screenshot_path=screenshot_path,
-        discovered_links=scan_meta["discovered_links"],
-        file_download=scan_meta["file_download"],
-        multi_screenshots=multi_screenshots,
+        screenshot_path=(
+            str(Path(screenshot_dir) / visit.screens[visit.landing].screenshot)
+            if visit.screens and visit.screens[visit.landing].screenshot else ""
+        ),
+        discovered_links=links,
+        file_download=file,
+        screens=pictures,
         threat_classifications=classifications,
         score_breakdown=breakdown,
-        final_url=(
-            multi_screenshots.get("initial_url")
-            or (scan_meta["redirect_chain"][-1] if scan_meta["redirect_chain"] else "")
-            or url
-        ),
-        page_text=page_facts.text,
+        final_url=visit.landing_url,
+        page_text=landing.text,
         verdict_without_feeds=own_verdict.category.value,
+        attack_type=verdict.attack_type,
+        reasons=verdict.reasons,
+        indicators=collect(visit, file, config),
     )
 
 
-def _run_analyzer(
-    analyzer: Any,
-    url: str,
-    config: dict[str, Any],
-    browser: Any = None,
-) -> tuple[Any, AnalyzerResult]:
-    """Run a single analyzer with error handling.
+def _domain(url: str) -> str:
+    host = host_of(url)
+    return tldextract.extract(host).registered_domain or host
 
-    Args:
-        analyzer: The analyzer instance to run.
-        url: The URL to analyze.
-        config: The loaded configuration dictionary.
-        browser: Optional shared Playwright Browser instance.
 
-    Returns:
-        Tuple of (analyzer_instance, AnalyzerResult).
-    """
+def _weight(analyzer_cls: Any, config: dict[str, Any]) -> float:
+    """Scoring policy lives in the config, not in the classes."""
+    weights = config.get("scoring", {}).get("weights", {})
+    return float(weights.get(_ANALYZER_WEIGHT_KEYS.get(analyzer_cls.name), analyzer_cls.weight))
+
+
+def _run(analyzer_cls: Any, config: dict[str, Any], *args: Any) -> tuple[Any, AnalyzerResult]:
+    """Run one analyzer. An error in it must not stop the scan."""
+    analyzer = analyzer_cls()
+    analyzer.weight = _weight(analyzer_cls, config)
     try:
-        result = analyzer.analyze(url, config, browser=browser)
-        return analyzer, result
-    except Exception as e:
+        return analyzer, analyzer.analyze(*args)
+    except Exception as exc:
+        logger.warning("%s failed: %s", analyzer.name, exc)
         return analyzer, AnalyzerResult(
-            analyzer_name=analyzer.name,
-            status=AnalyzerStatus.ERROR,
-            score=0.0,
-            max_weight=analyzer.weight,
-            error_message=str(e),
+            analyzer.name, AnalyzerStatus.ERROR, 0.0, analyzer.weight, error_message=str(exc),
         )
 
 
-def _run_all_analyzers(
-    thread_analyzers: list[Any],
-    browser_analyzers: list[Any],
-    url: str,
-    config: dict[str, Any],
-    browser: Any,
-    screenshot_dir: str = "",
-    passive_only: bool = False,
-    on_event: EventCallback = None,
-) -> dict[str, Any]:
-    """Run thread-safe analyzers in a thread pool while running browser
-    analyzers sequentially on the current thread.
-
-    The two groups run concurrently: the thread pool handles network I/O
-    analyzers (URL lexical, WHOIS, SSL, HTTP, threat feeds, download)
-    while the main thread drives Playwright for browser-based analyzers.
-
-    Screenshot capture is performed right after the first browser analyzer
-    (Page Content) completes, while the page is freshly loaded. This
-    overlaps with the thread pool work and avoids adding time at the end.
-
-    Args:
-        thread_analyzers: Analyzers safe to run in worker threads.
-        browser_analyzers: Analyzers that need the Playwright browser.
-        url: The URL to analyze.
-        config: The loaded configuration dictionary.
-        browser: Shared Playwright Browser instance (may be None).
-        screenshot_dir: Directory for screenshots (empty disables).
-        passive_only: Whether we're in passive-only mode.
-        on_event: Optional callback for streaming events.
-
-    Returns:
-        Dict with keys: analyzer_results, feed_results, redirect_chain,
-        discovered_links, file_download, screenshot_path.
-    """
-    meta: dict[str, Any] = {
-        "analyzer_results": [],
-        "feed_results": [],
-        "redirect_chain": [],
-        "discovered_links": [],
-        "file_download": None,
-        "screenshot_path": "",
-        "page_facts": PageFacts(),
-    }
-
-    # Submit thread-safe analyzers to the pool
-    futures: dict[concurrent.futures.Future, Any] = {}
-    max_workers = max(len(thread_analyzers), 1)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        for analyzer in thread_analyzers:
-            future = executor.submit(
-                _run_analyzer, analyzer, url, config,
-            )
-            futures[future] = analyzer
-
-        # While threads are running, execute browser analyzers sequentially
-        # on the current thread (Playwright requires this).
-        for i, analyzer in enumerate(browser_analyzers):
-            ba_analyzer, ba_result = _run_analyzer(
-                analyzer, url, config, browser,
-            )
-            meta["analyzer_results"].append(ba_result)
-            _extract_metadata(ba_analyzer, ba_result, meta)
-            _emit(on_event, "analyzer", {"result": _serialize_result(ba_result)})
-
-            # After the first browser analyzer (Page Content), capture
-            # the screenshot while the page state is fresh - before
-            # Link Discovery clicks around and changes the page.
-            if i == 0 and screenshot_dir and not passive_only:
-                try:
-                    result_path = capture_screenshot(
-                        url, Path(screenshot_dir), config, browser=browser,
-                    )
-                    if result_path:
-                        meta["screenshot_path"] = str(result_path)
-                        _emit(on_event, "screenshot", {
-                            "filename": Path(result_path).name,
-                        })
-                except Exception as exc:
-                    logger.error("Screenshot failed: %s", exc)
-                    _emit(on_event, "screenshot", {"filename": ""})
-
-        # Collect thread pool results
-        for future in concurrent.futures.as_completed(futures):
-            analyzer, result = future.result()
-            meta["analyzer_results"].append(result)
-            _extract_metadata(analyzer, result, meta)
-            _emit(on_event, "analyzer", {"result": _serialize_result(result)})
-
-            # Emit specialised events when thread-pool analyzers complete
-            if analyzer.name == "Threat Feed Integration":
-                feed_dicts = [asdict(f) for f in meta.get("feed_results", [])]
-                _emit(on_event, "feed_results", {"feeds": feed_dicts})
-            if analyzer.name == "HTTP Response Analysis" and meta.get("redirect_chain"):
-                _emit(on_event, "redirect_chain", {
-                    "chain": meta["redirect_chain"],
-                })
-
-    return meta
+def _read_screen(screen: Screen, visit: Visit, config: dict[str, Any]) -> PageFacts:
+    try:
+        return PageContentAnalyzer().read(screen, visit, config)
+    except Exception as exc:
+        logger.warning("Could not read the page at %s: %s", screen.url, exc)
+        return PageFacts(problem="The page could not be read.")
 
 
-def _extract_metadata(
-    analyzer: Any,
-    result: AnalyzerResult,
-    meta: dict[str, Any],
-) -> None:
-    """Extract side-channel data from specific analyzers.
+def _name_domain(domain: str, result: AnalyzerResult, feeds: list[FeedResult]) -> None:
+    """Say in each finding which domain it is about."""
+    for finding in result.findings:
+        finding.description += f": {domain}"
+    for feed in feeds:
+        feed.details += f": {domain}"
 
-    Mutates the meta dict in place.
 
-    Args:
-        analyzer: The analyzer instance that produced the result.
-        result: The AnalyzerResult from the analyzer.
-        meta: Mutable dict holding feed_results, redirect_chain, etc.
-    """
-    if analyzer.name == "HTTP Response Analysis":
+def _merge(results: list[AnalyzerResult]) -> AnalyzerResult:
+    """Make one result of one analyzer's answers for the pasted and the landing domain."""
+    done = [r for r in results if r.status is AnalyzerStatus.COMPLETED] or results
+    worst = max(done, key=lambda r: r.score)
+    return replace(worst, findings=[f for r in done for f in r.findings])
+
+
+def _merge_feeds(feeds: list[FeedResult]) -> list[FeedResult]:
+    """Keep one answer of each feed: the one with the most detections."""
+    best: dict[str, FeedResult] = {}
+    for feed in feeds:
+        known = best.get(feed.feed_name)
+        if known is None or _hits(feed) > _hits(known):
+            best[feed.feed_name] = feed
+    return list(best.values())
+
+
+def _hits(feed: FeedResult) -> tuple[bool, int]:
+    counts = feed.raw_response or {}
+    return feed.matched, counts.get("malicious", 0) + counts.get("suspicious", 0)
+
+
+def _note_address(page: PageFacts, results: list[AnalyzerResult]) -> None:
+    """Note what makes the address of a page suspicious, for the detectors."""
+    for result in results:
+        whois = result.analyzer_name == "WHOIS/DNS Inspection"
         for finding in result.findings:
-            if finding.description.startswith("Redirect chain:"):
-                chain_str = finding.description.replace(
-                    "Redirect chain: ", "",
-                )
-                meta["redirect_chain"] = [
-                    u.strip() for u in chain_str.split(" -> ")
-                ]
-
-    if analyzer.name == "Threat Feed Integration":
-        meta["feed_results"] = list(
-            getattr(analyzer, "last_feed_results", []),
-        )
-
-    if analyzer.name == "Link Discovery Analysis":
-        meta["discovered_links"] = list(
-            getattr(analyzer, "last_discovered_links", []),
-        )
-
-    if analyzer.name == "Download Analysis":
-        meta["file_download"] = getattr(analyzer, "last_file_info", None)
-
-    if analyzer.name == "Page Content Analysis":
-        meta["page_facts"] = getattr(analyzer, "facts", PageFacts())
+            text = finding.description
+            sentence = text[0].lower() + text[1:]
+            if text.startswith("Domain registered very recently"):
+                page.new_domain = page.new_domain or sentence
+            if text.startswith("Certificate issued very recently"):
+                page.new_certificate = page.new_certificate or sentence
+            # Of the WHOIS findings, only a new domain counts. A missing DNS record
+            # can't be a sign against a page that was just shown.
+            if finding.score_contribution >= _ADDRESS_SIGN_POINTS and (
+                result.analyzer_name == "URL Lexical Analysis" or (whois and "registered" in text)
+            ):
+                page.address_sign = page.address_sign or sentence
