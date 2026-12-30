@@ -108,7 +108,7 @@ def generate(indicators: dict[str, list[str]]) -> list[dict[str, str]]:
 
     if ind["ips"]:
         out.append(kql(
-            "Sign-ins from IP(s)",
+            "Sign-ins From IP(s)",
             "Entra ID sign-ins originating from the indicator IP(s).",
             "SigninLogs\n"
             f"| where TimeGenerated > ago({LOOKBACK})\n"
@@ -134,7 +134,7 @@ def generate(indicators: dict[str, list[str]]) -> list[dict[str, str]]:
     if ind["emails"]:
         out.append(email_from(ind["emails"], []))
         out.append(kql(
-            "Risky sign-ins for user(s)",
+            "Risky Sign-ins for User(s)",
             "Failed/risky sign-ins, treating the address(es) as the affected UPN(s).",
             "SigninLogs\n"
             f"| where TimeGenerated > ago({LOOKBACK})\n"

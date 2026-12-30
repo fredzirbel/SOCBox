@@ -55,7 +55,7 @@ def kql(name: str, description: str, query: str, platform: str = "Defender XDR")
 
 def url_clicks(targets: list[str]) -> dict[str, str]:
     return kql(
-        "URL clicks (Safe Links)",
+        "URL Clicks (Safe Links)",
         "Who clicked a link to one of the addresses, and if Safe Links let them through.",
         f"UrlClickEvents\n{_clicked(targets)}\n"
         "| project Timestamp, AccountUpn, Url, ActionType, IsClickedThrough, Workload, "
@@ -74,7 +74,7 @@ def _clicked(targets: list[str]) -> str:
 
 def email_delivery(targets: list[str]) -> dict[str, str]:
     return kql(
-        "Email delivery",
+        "Email Delivery",
         "Emails with a link to one of the addresses: sender, recipients and where they are now.",
         "EmailUrlInfo\n"
         f"| where Timestamp > ago({LOOKBACK})\n"
@@ -96,7 +96,7 @@ def email_from(sender: list[str], ips: list[str]) -> dict[str, str]:
     if ips:
         tests += [f"SenderIPv4 in ({kql_list(ips)})", f"SenderIPv6 in~ ({kql_list(ips)})"]
     return kql(
-        "Email from sender(s)",
+        "Email From Sender(s)",
         "All emails from the sender, also those with another link.",
         "EmailEvents\n"
         f"| where Timestamp > ago({LOOKBACK})\n"
@@ -114,7 +114,7 @@ def connections(hosts: list[str], ips: list[str]) -> dict[str, str]:
     if ips:
         tests.append(f"RemoteIP in~ ({kql_list(ips)})")
     return kql(
-        "Endpoint connections",
+        "Endpoint Connections",
         "Devices that connected to one of the addresses, also without a click in an email.",
         "DeviceNetworkEvents\n"
         f"| where Timestamp > ago({LOOKBACK})\n"
@@ -127,7 +127,7 @@ def connections(hosts: list[str], ips: list[str]) -> dict[str, str]:
 
 def file_on_disk(test: str) -> dict[str, str]:
     return kql(
-        "File on disk", "Devices where the file was created or downloaded.",
+        "File on Disk", "Devices where the file was created or downloaded.",
         "DeviceFileEvents\n"
         f"| where Timestamp > ago({LOOKBACK})\n"
         f"| where {test}\n"
@@ -139,7 +139,7 @@ def file_on_disk(test: str) -> dict[str, str]:
 
 def file_execution(test: str) -> dict[str, str]:
     return kql(
-        "File execution", "Devices where the file was started.",
+        "File Execution", "Devices where the file was started.",
         "DeviceProcessEvents\n"
         f"| where Timestamp > ago({LOOKBACK})\n"
         f"| where {test}\n"
@@ -154,7 +154,7 @@ def file_execution(test: str) -> dict[str, str]:
 
 def _new_signins(let: str, users: str) -> dict[str, str]:
     return kql(
-        "Sign-ins from new addresses",
+        "Sign-ins From New Addresses",
         "Successful sign-ins from IP addresses that the user didn't use in the 30 days before.",
         f"{let}let Known = SigninLogs\n"
         "| where TimeGenerated between (ago(37d) .. ago(7d))\n"
@@ -173,7 +173,7 @@ def _new_signins(let: str, users: str) -> dict[str, str]:
 
 def _session_reuse(let: str, users: str) -> dict[str, str]:
     return kql(
-        "Session used from several addresses",
+        "Session Used From Several Addresses",
         "One signed-in session that shows up at more than one IP address: a sign of a stolen "
         "session. Phones and VPNs change addresses too, so compare country and browser. "
         "The table needs Entra ID P2.",
@@ -190,7 +190,7 @@ def _session_reuse(let: str, users: str) -> dict[str, str]:
 
 def _inbox_rules(let: str, users: str) -> dict[str, str]:
     return kql(
-        "Inbox rules and forwarding",
+        "Inbox Rules and Forwarding",
         "New or changed inbox rules and mailbox settings. Attackers hide or forward mail "
         "with them.",
         f"{let}CloudAppEvents\n"
@@ -207,7 +207,7 @@ def _inbox_rules(let: str, users: str) -> dict[str, str]:
 
 def _mfa_changes(let: str, users: str) -> dict[str, str]:
     return kql(
-        "MFA methods added",
+        "MFA Methods Added",
         "New or changed sign-in methods. With one of their own, attackers come back after a "
         "password reset.",
         f"{let}AuditLogs\n"
@@ -228,7 +228,7 @@ def _mfa_changes(let: str, users: str) -> dict[str, str]:
 def _device_code() -> list[dict[str, str]]:
     return [
         kql(
-            "Device code sign-ins",
+            "Device Code Sign-ins",
             "All sign-ins with a device code. Compare them with the users who clicked. "
             "The IP address is often the attacker's.",
             "SigninLogs\n"
@@ -240,7 +240,7 @@ def _device_code() -> list[dict[str, str]]:
             "Sentinel",
         ),
         kql(
-            "Devices registered",
+            "Devices Registered",
             "New devices in Entra ID. Attackers register one to keep their access.",
             "AuditLogs\n"
             f"| where TimeGenerated > ago({LOOKBACK})\n"
@@ -255,7 +255,7 @@ def _device_code() -> list[dict[str, str]]:
 
 def _app_consent(app_ids: list[str]) -> list[dict[str, str]]:
     queries = [kql(
-        "Consent to an application",
+        "Consent to an Application",
         "Who gave an app access to their account, and to which app.",
         "AuditLogs\n"
         f"| where TimeGenerated > ago({LOOKBACK})\n"
@@ -270,7 +270,7 @@ def _app_consent(app_ids: list[str]) -> list[dict[str, str]]:
     )]
     if app_ids:
         queries.append(kql(
-            "Sign-ins to the app", "Who signed in to the app that the link asks access for.",
+            "Sign-ins to the App", "Who signed in to the app that the link asks access for.",
             "SigninLogs\n"
             f"| where TimeGenerated > ago({LOOKBACK})\n"
             f"| where AppId in~ ({kql_list(app_ids)})\n"
@@ -289,7 +289,7 @@ def _pasted_commands(commands: list[str], hosts: list[str]) -> list[dict[str, st
     if hosts:
         tests.append(f"ProcessCommandLine has_any ({kql_list(hosts)})")
     queries = [kql(
-        "Commands in the Run dialog",
+        "Commands in the Run Dialog",
         "What users typed or pasted into Windows + R and that starts a shell. "
         "Commands pasted into a terminal or the Explorer address bar don't show here.",
         "DeviceRegistryEvents\n"
@@ -302,7 +302,7 @@ def _pasted_commands(commands: list[str], hosts: list[str]) -> list[dict[str, st
     )]
     if tests:
         queries.append(kql(
-            "Pasted command started", "Processes with the command or the addresses of the page.",
+            "Pasted Command Started", "Processes with the command or the addresses of the page.",
             "DeviceProcessEvents\n"
             f"| where Timestamp > ago({LOOKBACK})\n"
             f"| where {' or '.join(tests)}\n"

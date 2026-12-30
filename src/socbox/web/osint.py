@@ -21,6 +21,11 @@ def lookup_link(kind: str, value: str) -> str:
     return f"https://www.virustotal.com/gui/{page}/{quote(value, safe='')}" if page else ""
 
 
+def vt_url_link(url: str) -> str:
+    """Return the VirusTotal page of an address."""
+    return f"https://www.virustotal.com/gui/url/{vt_url_id(url)}"
+
+
 def generate_osint_links(
     url: str,
     domain: str,
@@ -38,13 +43,12 @@ def generate_osint_links(
     Returns:
         A list of dicts with keys: name, url, icon_class, description.
     """
-    vt_id = vt_url_id(url)
     encoded_url = quote(url, safe="")
 
     links: list[dict[str, str]] = [
         {
             "name": "VirusTotal (URL)",
-            "url": f"https://www.virustotal.com/gui/url/{vt_id}",
+            "url": vt_url_link(url),
             "icon_class": "vt",
             "description": "Multi-engine URL scan results",
         },
@@ -99,10 +103,9 @@ def generate_osint_links(
             # Add VT URL link for each unique redirect hop
             if hop_normalised not in seen_urls:
                 seen_urls.add(hop_normalised)
-                vt_hop_id = vt_url_id(hop)
                 links.append({
                     "name": "VirusTotal (Redirect URL)",
-                    "url": f"https://www.virustotal.com/gui/url/{vt_hop_id}",
+                    "url": vt_url_link(hop),
                     "icon_class": "vt",
                     "description": f"Redirect: {hop_domain}",
                 })

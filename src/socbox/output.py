@@ -9,7 +9,7 @@ from rich.table import Table
 
 from socbox.models import AnalyzerStatus, FeedResult, RiskCategory, ScanReport
 from socbox.web.defang import defang
-from socbox.web.ticket import KIND_NAMES, actions, defang_indicator, headline, why
+from socbox.web.writeup import KIND_NAMES, actions, defang_indicator, headline, why
 
 console = Console(force_terminal=True)
 

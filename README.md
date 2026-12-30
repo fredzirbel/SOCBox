@@ -32,8 +32,9 @@ SOC Box is an independent open-source project.
 - **Bulk Scan** (`/bulk`) - paste any text and scan all its links concurrently (up to 8 parallel workers, default 5) with progress tracking
 - **IP Enrichment** (`/tools/ip`) - one paste, concurrent reputation/geo/ASN lookups across VirusTotal, AbuseIPDB, IPinfo, and an optional local MaxMind GeoLite2 database, with copyable OSINT pivot links; sources degrade gracefully when unconfigured
 - **KQL Generator** (`/tools/kql`) - turns any indicator (IP, domain, URL, file hash, email) into ready-to-paste Microsoft Defender XDR / Sentinel Advanced Hunting queries via deterministic templates
-- **Answer to an Alert** - the result page says in this order: the verdict and the kind of attack, the screens, what to do next (with links to Microsoft's guidance), the indicators to block, KQL queries, and a note for the ticket that one click copies
+- **Answer to an Alert** - the result page says in this order: the verdict and the kind of attack, every page that the link leads to, the screens, the indicators to block, KQL queries, and an escalation that one click copies
   - **Indicators** - every domain of the way, who got the made-up password, the file and its hash, the copied command. Known brands are left out, and on shared hosts the note says what to block instead of the domain
+  - **Escalation** - a write-up in Markdown after the template in `Phishing Snippet.md`: priority, observations, actions taken, risks and recommendations (with links to Microsoft's guidance). SOC Box can't see what the queries find, so it asks: did the user click, did they enter a password, are there unusual sign-ins? The answers set the priority and are saved with the scan. You can change the text by hand
   - **KQL for the kind of attack** - clicks and email delivery for every link, sign-ins, session reuse, inbox rules and MFA changes for stolen accounts, device code sign-ins, app consent, the Run dialog for ClickFix, file and process events for malware
 
 ## Quick Start
@@ -229,7 +230,7 @@ SOC Box fetches attacker-controlled URLs server-side and renders their content b
 - **CAPTCHA viewer** - the noVNC viewer (port 6080) always has a password, by default a random one at every start.
 - **Rate limiting** - scan endpoints are capped per service token / client IP.
 - **XSS-safe reporting** - the analyst-facing report is rendered safely even when the scanned page's own content (filenames, page text, evidence) is hostile.
-- **Secure headers** - CSP, `X-Frame-Options`, `nosniff`, and `Referrer-Policy` on every response.
+- **Secure headers** - CSP (scripts, styles and fonts only from SOC Box itself), `X-Frame-Options`, `nosniff`, and `Referrer-Policy` on every response.
 - **Secrets via env only** - `SOCBOX_SESSION_SECRET`, `SOCBOX_OIDC_CLIENT_SECRET`, `SOCBOX_API_TOKENS`; never committed.
 - **CI** - `ruff`, `bandit`, `pip-audit`, and `gitleaks` run on every change.
 
@@ -409,11 +410,12 @@ links also gives a 400, with the list in `links`: send the one you want.
 | `POST` | `/api/enrich/ip` | Multi-source IP enrichment (VirusTotal, AbuseIPDB, IPinfo, optional GeoLite2) |
 | `POST` | `/api/tools/kql` | Generate Defender XDR / Sentinel KQL from pasted indicators |
 | `GET` | `/api/kql/{scan_id}` | KQL hunting queries that fit the kind of attack (`?user=` fills in the affected user) |
+| `POST` | `/api/escalation/{scan_id}` | Save the analyst's `{"answers": {...}}` and get the escalation and priority with them |
 | `GET` | `/api/feeds/import` | Pull live malicious test URLs from URLhaus / OpenPhish |
 
 Scan results name the kind of attack in `attack_type` (`phishing`, `aitm`, `device_code`, `consent`, `clickfix`, `malware`, `scam`, or
 empty) and list the evidence in `reasons`, strongest first. `indicators` lists what to block or search
-for (`kind`, `value`, `note`), `actions` the next steps, and `ticket_note` is the plain text for the ticket. `final_url` is the landing page, and
+for (`kind`, `value`, `note`), `actions` the next steps, `priority` the suggested priority with its `priority_reason`, and `escalation` the write-up in Markdown (`ticket_note` is its old name and holds the same text). `path` lists every page after the link with `url` and `how` SOC Box got there. `final_url` is the landing page, and
 `screens` lists the screenshots with the action that led to each. Next to the report, `alert` holds
 the fields of the pasted alert, and `route` says "home address" or "VPN".
 
@@ -425,7 +427,7 @@ response includes the **final landing URL**. Each action accepts `{"url": ...}`
 
 | Method | Endpoint | Returns |
 |--------|----------|---------|
-| `POST` | `/api/v1/url/scan` | Full result: verdict, `attack_type`, `reasons`, `suggested_disposition`, `indicators`, `actions`, `ticket_note`, score, `final_url`, `text`, `screenshot_url`, classifications |
+| `POST` | `/api/v1/url/scan` | Full result: verdict, `attack_type`, `reasons`, `suggested_disposition`, `indicators`, `actions`, `priority`, `escalation`, score, `final_url`, `text`, `screenshot_url`, classifications |
 | `POST` | `/api/v1/url/text` | `{final_url, text}` - visible text of the final landing page |
 | `POST` | `/api/v1/url/screenshot` | `{final_url, screenshot_url}` |
 | `POST` | `/api/v1/url/threat-intel` | `{final_url, verdict, attack_type, reasons, indicators, suggested_disposition, score, confidence, classifications}` |
@@ -522,7 +524,7 @@ pre-commit run --all-files
 - **Backend:** Python 3.11, FastAPI, Uvicorn
 - **Auth & Crypto:** Authlib (OIDC), itsdangerous (signed sessions), cryptography (certificate parsing), slowapi (rate limiting)
 - **Browser Automation:** Playwright (Chromium)
-- **Frontend:** Jinja2 templates, vanilla JS, CSS (dark theme)
+- **Frontend:** Jinja2 templates, vanilla JS, CSS (light and dark), no files from other sites
 - **Streaming:** Server-Sent Events (SSE)
 - **Container:** Docker, Docker Compose
 - **CI/CD:** GitHub Actions (auto-publish to GHCR)

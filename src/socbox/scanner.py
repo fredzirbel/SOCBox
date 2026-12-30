@@ -317,6 +317,7 @@ def scan_url(
         analyzer_results=results,
         feed_results=feeds,
         redirect_chain=visit.redirect_chain,
+        path=visit.path,
         recommendation=verdict.reason,
         timestamp=datetime.now(timezone.utc).isoformat(),
         screenshot_path=(

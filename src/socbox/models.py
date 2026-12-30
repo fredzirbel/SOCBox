@@ -180,5 +180,7 @@ class ScanReport:
     attack_type: str = ""  # type of the strongest evidence, see socbox.detectors
     reasons: list[str] = field(default_factory=list)  # all evidence, strongest first
     indicators: list[dict] = field(default_factory=list)  # see socbox.indicators
+    # url and how of each page after the link: redirects, and pages reached by a click
+    path: list[dict] = field(default_factory=list)
     # What the verdict would be if no threat feed or provider knew the page
     verdict_without_feeds: str = ""

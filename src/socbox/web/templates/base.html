@@ -1,170 +1,29 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}SOC Box{% endblock %}</title>
     <link rel="icon" type="image/svg+xml" href="/static/img/socbox-favicon.svg">
-
-    <!-- Apply the saved theme before first paint to avoid a flash. -->
-    <script>
-        (function () {
-            try {
-                var t = localStorage.getItem('socbox-theme') || 'dark';
-                document.documentElement.setAttribute('data-theme', t);
-            } catch (e) {}
-        })();
-    </script>
-
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Nunito+Sans:wght@400;600;700&family=Saira+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+    <script src="/static/theme.js?v={{ static_v }}"></script>
+    <link rel="preload" href="/static/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/static/style.css?v={{ static_v }}">
-    <style>
-        .nav-right .nav-link {
-            color: #a9b6c7; text-decoration: none; font-weight: 600;
-            font-size: .9rem; padding: .3rem .1rem; transition: color var(--transition);
-        }
-        .nav-right .nav-link:hover { color: var(--brand-teal); }
-    </style>
+    <script src="/static/app.js?v={{ static_v }}" defer></script>
+    {% block scripts %}{% endblock %}
 </head>
 <body>
-    <nav class="navbar">
-        <a href="/" class="nav-brand" aria-label="SOC Box home">
-            <img src="/static/img/socbox-mark.svg" alt="" class="brand-mark">
-            <span class="brand-text">
-                <span class="brand-socbox">SOC Box</span>
-                <span class="brand-tag">Analyst workspace</span>
-            </span>
-        </a>
-        <div class="nav-right">
-            <a href="/" class="nav-link">Scan</a>
-            <a href="/bulk" class="nav-link">Bulk</a>
-            <a href="/tools/ip" class="nav-link">IP Enrich</a>
-            <a href="/tools/kql" class="nav-link">KQL</a>
-            <span class="nav-tagline">The SOC Analyst's Toolbox</span>
-            <button id="theme-toggle" class="theme-toggle" type="button"
-                    aria-label="Toggle light and dark theme" title="Toggle theme">
-                <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                     stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-                </svg>
-                <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                     stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="4"></circle>
-                    <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
-                </svg>
-            </button>
-        </div>
+<header class="top">
+    <a href="/" class="brand"><img src="/static/img/socbox-mark.svg" alt="" width="26" height="26">SOC Box</a>
+    <nav aria-label="Tools">
+        {% for path, name in (("/", "Scan"), ("/bulk", "Bulk"), ("/tools/ip", "IP Enrich"), ("/tools/kql", "KQL")) %}
+        <a href="{{ path }}"{% if request.url.path == path %} aria-current="page"{% endif %}>{{ name }}</a>
+        {% endfor %}
     </nav>
-
-    <main class="container {% block container_class %}{% endblock %}">
-        {% block content %}{% endblock %}
-    </main>
-
-    <footer class="footer">
-        <p>SOC Box v0.1.0 - The SOC Analyst's Toolbox</p>
-    </footer>
-
-    <!-- Screenshot lightbox (running and finished scans) -->
-    <div id="socbox-lightbox" class="lightbox" hidden>
-        <button class="lightbox-close" type="button" aria-label="Close">&times;</button>
-        <img class="lightbox-img" alt="Screenshot (enlarged)">
-    </div>
-
-    <script>
-        // Global handlers for screenshot zoom, copy buttons and the disposition.
-        // Event delegation, so that it also works for what scripts add later.
-        (function () {
-            var lb = document.getElementById("socbox-lightbox");
-            var lbImg = lb ? lb.querySelector(".lightbox-img") : null;
-            var opener = null;
-            function closeLb() {
-                if (!lb || lb.hidden) return;
-                lb.hidden = true;
-                lbImg.removeAttribute("src");
-                if (opener) opener.focus();
-            }
-
-            function copyText(text) {
-                if (navigator.clipboard) return navigator.clipboard.writeText(text);
-                // Browsers offer the clipboard only over HTTPS and on localhost.
-                var box = document.createElement("textarea");
-                box.value = text;
-                document.body.appendChild(box);
-                box.select();
-                var done = document.execCommand("copy");
-                box.remove();
-                return done ? Promise.resolve() : Promise.reject();
-            }
-
-            // data-copy holds the text, data-copy-from the id of the element that has it.
-            function copyFrom(button) {
-                var from = document.getElementById(button.getAttribute("data-copy-from"));
-                var text = from ? (from.value || from.textContent) : button.getAttribute("data-copy");
-                function say(words) {
-                    var tip = button.hasAttribute("data-tooltip");
-                    var before = tip ? button.getAttribute("data-tooltip") : button.textContent;
-                    if (before === words) return;
-                    function set(t) { if (tip) button.setAttribute("data-tooltip", t); else button.textContent = t; }
-                    set(words);
-                    setTimeout(function () { set(before); }, 1500);
-                }
-                copyText(text).then(function () { say("Copied!"); }, function () { say("Copy failed"); });
-            }
-
-            document.addEventListener("click", function (e) {
-                var shot = e.target.closest && e.target.closest(".screenshot-zoom");
-                if (shot && lb && lbImg) {
-                    opener = shot;
-                    lbImg.src = shot.querySelector("img").src;
-                    lb.hidden = false;
-                    lb.querySelector(".lightbox-close").focus();
-                    return;
-                }
-
-                var dispBtn = e.target.closest && e.target.closest(".disp-btn");
-                if (dispBtn) {
-                    var bar = dispBtn.closest(".disposition-bar");
-                    var sid = bar && bar.getAttribute("data-scan-id");
-                    var status = bar && bar.querySelector(".disp-status");
-                    if (!sid) return;
-                    fetch("/api/v1/scan/" + encodeURIComponent(sid) + "/disposition", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            disposition: dispBtn.getAttribute("data-disp"),
-                            note: bar.querySelector(".disp-note").value,
-                        }),
-                    }).then(function (r) { return r.json(); }).then(function (d) {
-                        if (d.error) { if (status) status.textContent = "Error: " + d.error; return; }
-                        bar.querySelectorAll(".disp-btn").forEach(function (b) {
-                            b.classList.toggle("active", b === dispBtn);
-                        });
-                        if (status) status.textContent = "Saved: " + d.disposition.disposition;
-                        // Keep what the analyst wrote into the ticket note.
-                        var note = document.getElementById("ticket-note");
-                        if (note && d.ticket_note && note.value === note.defaultValue) {
-                            note.defaultValue = note.value = d.ticket_note;
-                        }
-                    }).catch(function () { if (status) status.textContent = "Error saving"; });
-                    return;
-                }
-
-                var copy = e.target.closest && e.target.closest("[data-copy], [data-copy-from]");
-                if (copy) { copyFrom(copy); return; }
-
-                if (lb && !lb.hidden &&
-                    (e.target === lb || e.target.closest(".lightbox-close") || e.target === lbImg)) {
-                    closeLb();
-                }
-            });
-            document.addEventListener("keydown", function (e) {
-                if (e.key === "Escape") closeLb();
-            });
-        })();
-    </script>
-
-    <script src="/static/theme.js?v={{ static_v }}"></script>
+    <button id="theme-toggle" type="button"><span class="to-dark">Dark mode</span><span class="to-light">Light mode</span></button>
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+<dialog id="zoom" aria-label="Screenshot"><button type="button" class="copy">Close</button><img alt="Screenshot, enlarged"></dialog>
 </body>
 </html>
