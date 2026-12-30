@@ -279,16 +279,15 @@ def _novnc_origin(config: dict[str, Any]) -> str:
 def build_csp(config: dict[str, Any]) -> str:
     """Content-Security-Policy.
 
-    Keeps ``'unsafe-inline'`` for now because the templates use inline
-    ``<script>`` + ``onclick``; allows Google Fonts and the noVNC live-solver
-    iframe origin. Tightening to nonces (dropping unsafe-inline) is a follow-up.
+    Scripts and styles come only from SOC Box's own files, so markup that slips out of a
+    scanned page can't run. The live CAPTCHA viewer is the one foreign frame.
     """
     novnc = _novnc_origin(config)
     return "; ".join([
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline'",
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-        "font-src 'self' https://fonts.gstatic.com",
+        "script-src 'self'",
+        "style-src 'self'",
+        "font-src 'self'",
         "img-src 'self' data:",
         f"frame-src 'self' {novnc}",
         "connect-src 'self'",
