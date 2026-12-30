@@ -61,6 +61,9 @@ MICROSOFT_PATH = re.compile(
     r"^/(?:common|organizations|consumers)/(?:oauth2|login|reprocess|saml2|wsfed"
     r"|getcredentialtype|federation)", re.IGNORECASE,
 )
+_ACCOUNT_WORDS = re.compile(
+    r"\b(?:log|sign)[ -]?in\b|\b(?:password|wallet|appeal)\b|\bverify your\b", re.IGNORECASE,
+)
 # A text of this length still belongs to a sign-in, not to a website that names a brand.
 _STEP_TEXT_LENGTH = 1500
 _ADDRESS = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}")
@@ -94,7 +97,7 @@ def detect(visit: Visit, facts: list[PageFacts], config: dict[str, Any]) -> list
             page.prefilled.lower() == victim or victim in page.text.lower()
         )
         proof = _proof(page, receiver, config)
-        reason = proof or _hint(page, receiver, victim if shown and hidden else "")
+        reason = proof or _hint(page, receiver, victim if shown and hidden else "", config)
         if reason:
             found.append(Evidence("phishing", bool(proof), reason, "T1566.002"))
     return found
@@ -290,7 +293,9 @@ def _poses_as_brand(page: PageFacts, config: dict[str, Any]) -> bool:
     )
 
 
-def _hint(page: PageFacts, receiver: str, victim: str) -> str:
+def _hint(
+    page: PageFacts, receiver: str, victim: str, config: dict[str, Any],
+) -> str:
     """Return the sentence for evidence that needs a person to look, or "".
 
     *victim* is the address that was hidden in the link and that the page shows.
@@ -315,7 +320,11 @@ def _hint(page: PageFacts, receiver: str, victim: str) -> str:
             f"The page presents itself as {page.brand} and asks for a payment card, "
             f"but {page.host} isn't a known {page.brand} address."
         )
-    if page.brand and page.brand_leads_title and page.free_host:
+    # Fans and developers write about Gemini, Discord or Steam on free hosts too.
+    everyday = page.brand in (config.get("everyday_names") or [])
+    if page.brand and page.brand_leads_title and page.free_host and (
+        not everyday or _ACCOUNT_WORDS.search(page.text)
+    ):
         return (
             f"The page presents itself as {page.brand} on {page.host}, "
             f"where anybody can publish a page."
