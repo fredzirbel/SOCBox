@@ -84,6 +84,13 @@ _IDENTITY_LINK = re.compile(
 # A page around a code. An article with an example code is longer.
 _SHORT_TEXT_LENGTH = 2000
 _USER_CODE = re.compile(r"[A-Z0-9]{8,9}|[A-Z0-9]{4}[- ][A-Z0-9]{4}")
+# What hosts show after they took a page down
+_TAKEN_DOWN = re.compile(
+    r"(?:this|the) (?:page|site|website|account|deployment)(?: you \w+ \w+ \w+)?"
+    r" (?:is|has been|was) (?:currently |temporarily )?(?:unavailable|(?:not|no longer) available"
+    r"|suspended|disabled|removed|blocked|deactivated|taken down)",
+    re.IGNORECASE,
+)
 _CARD_FIELD = re.compile(
     r"cc-?num|card[ _-]?(?:num|no\b)|credit[ _-]?card|\bcvv\b|\bcvc\b", re.IGNORECASE,
 )
@@ -508,6 +515,8 @@ class PageContentAnalyzer(VisitAnalyzer):
             return "A CAPTCHA hides the page."
         if not has_field and len(facts.text) < GATE_TEXT_LENGTH and HUMAN_CHECK.search(facts.text):
             return "The site only showed a human check, not the page behind it."
+        if not has_field and len(facts.text) < 300 and _TAKEN_DOWN.search(facts.text):
+            return "The host only shows that the page is unavailable."
         if len(facts.text) < 20 and soup.find(["input", "img", "canvas", "video", "svg"]) is None:
             return "The page is empty."
         return ""

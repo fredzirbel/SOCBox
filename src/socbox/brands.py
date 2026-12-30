@@ -19,10 +19,13 @@ _LOOKALIKES = str.maketrans(
     "\u03b1\u03bf\u03bd\u03c1\u03b9\u03ba\u03c5\u03c4\u03b5\u03c7\u03b3\u03f2\u03f3"
     "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"
     # Armenian, and rare Latin letters
-    "\u0585\u057d\u0570\u0578\u0581\u0131\u0261\u0251",
+    "\u0585\u057d\u0570\u0578\u0581\u0131\u0261\u0251"
+    # Latin letters with a hook
+    "\u0181\u0253\u0187\u0188\u018a\u0257\u0193\u0260\u0198\u0199\u01a4\u01a5\u01ac\u01ad\u01b3\u01b4",
     "aeopcyxijshdqwl" "kmtABEKMHOPCTYX" "IJSQWl"
     "aovpikutexycj" "ABEZHIKMNOPTYX"
-    "ouhngiga",
+    "ouhngiga"
+    "BbCcDdGgKkPpTtYy",
 )
 _BLANKS = "\u034f\u115f\u1160\u3164\uffa0"  # letters and marks that nobody can see
 _WORD = re.compile(r"\w+")

@@ -104,5 +104,7 @@ def test_a_human_check_alone_is_no_all_clear(monkeypatch) -> None:
         ))
         return scanner.scan_url(PASTED, load_config()).risk_category
 
+    gone = Screen("", PASTED, "", "<h1>This page is unavailable</h1><p>Contact support.</p>")
+    assert verdict(gone) is RiskCategory.COULD_NOT_CHECK
     assert verdict(gate) is RiskCategory.COULD_NOT_CHECK
     assert verdict(gate, page) is RiskCategory.NOTHING_FOUND

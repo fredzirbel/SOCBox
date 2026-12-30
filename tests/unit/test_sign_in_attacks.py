@@ -56,6 +56,8 @@ def verdict(found: list[Evidence]) -> tuple[str, bool] | None:
      f"{LOGIN}", ("phishing", True)),
     (f"<title>Portal</title><p>Sign in with your email and password to view the document</p>"
      f"{LOGIN}", None),
+    ("<title>DOCUMENT</title><p>To access shared document kindly choose your email provider</p>",
+     ("phishing", False)),
     ("<title>DHL: customs fee</title><img alt=DHL><input name=cc placeholder='Card number'>",
      ("phishing", False)),
     ("<title>Bakery checkout</title><p>We ship with DHL</p><input autocomplete=cc-number>", None),

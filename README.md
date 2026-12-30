@@ -456,8 +456,8 @@ pytest
 
 ### Practice pages
 
-`tests/practice` holds 71 harmless pages: 52 that copy known phishing, AiTM, malware and scam
-tricks, and 19 normal pages that look a bit like them. The score card scans all of them offline,
+`tests/practice` holds 75 harmless pages: 55 that copy known phishing, AiTM, malware and scam
+tricks, and 20 normal pages that look a bit like them. The score card scans all of them offline,
 without threat feeds, and counts what SOC Box says:
 
 ```bash
@@ -467,11 +467,11 @@ python -m tests.practice.run a m05      # only the AiTM pages and m05
 
 | Practice pages | Total | Malicious | Needs a look | No warning | Right type |
 |---|---|---|---|---|---|
-| Phishing | 23 | 18 | 5 | 0 | 23 |
+| Phishing | 26 | 18 | 8 | 0 | 26 |
 | AiTM | 7 | 7 | 0 | 0 | 7 |
 | Malware | 18 | 15 | 3 | 0 | 17 |
 | Scams | 4 | 0 | 4 | 0 | 3 |
-| Normal pages | 19 | 0 | 0 | 19 |  |
+| Normal pages | 20 | 0 | 0 | 20 |  |
 
 The detectors were written with these pages at hand, so real pages will do worse. The
 [live test](#live-test) measures that.

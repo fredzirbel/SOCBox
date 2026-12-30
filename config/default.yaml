@@ -178,6 +178,7 @@ brands:
   - binance.com
   - kucoin.com
   - kraken.com
+  - gemini.com
   - metamask.io
   - opensea.io
   - midjourney.com
@@ -200,7 +201,7 @@ brands:
 # name is the one that SOC Box shows.
 brand_names:
   microsoft: [Microsoft, Office 365, Office365, Microsoft 365, OneDrive, SharePoint, Outlook Web]
-  facebook: [Facebook, Meta for Business, Meta Business]
+  facebook: [Facebook, Meta for Business, Meta Business, Meta Verified, Meta Support, Meta Privacy, "Meta | Privacy", Meta Platforms, Meta Ads]
   paypal: PayPal
   bankofamerica: Bank of America
   wellsfargo: Wells Fargo
@@ -281,7 +282,7 @@ brand_hosts:
 
 # Brands whose name is also an ordinary word or a common name. Kraken.io makes software
 # for pictures and Chase Elliott drives cars, so the name alone says less.
-everyday_names: [Apple, Chase, Steam, Kraken, Discord, Ledger, Booking.com, Santander]
+everyday_names: [Apple, Chase, Steam, Kraken, Gemini, Discord, Ledger, Booking.com, Santander]
 
 # Site builders and hosts where anybody can publish a page within minutes
 free_hosts:

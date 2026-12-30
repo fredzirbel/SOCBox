@@ -52,7 +52,7 @@ _FILE_LURE = re.compile(
 # "Sign in with your email provider": the one login that no other site can check
 _MAIL_LOGIN = re.compile(
     r"\b(?:sign|log)[ -]?in (?:with|using) your e-?mail provider\b"
-    r"|\bselect your e-?mail provider\b|\be-?mail(?: account)?(?:'s)? password\b"
+    r"|\b(?:select|choose|pick) your e-?mail provider\b|\be-?mail(?: account)?(?:'s)? password\b"
     r"|\bpassword (?:of|for|to) your (?:e-?mail|mailbox)\b",
     re.IGNORECASE,
 )
@@ -324,6 +324,8 @@ def _hint(page: PageFacts, receiver: str, victim: str) -> str:
         return f"The page names {page.brand}, and its address is new: {page.new_domain}."
     if page.disguised_password:
         return "The page asks for a password in a normal text field."
+    if _MAIL_LOGIN.search(page.text) and _FILE_LURE.search(page.text):
+        return "The page wants a sign-in with the visitor's mailbox to open a document."
     return _hint_without_brand(page, receiver, victim) if page.asks_password else ""
 
 
