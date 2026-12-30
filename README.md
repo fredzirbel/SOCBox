@@ -485,8 +485,8 @@ pytest
 
 ### Practice pages
 
-`tests/practice` holds 86 harmless pages: 57 that copy known phishing, AiTM, malware and scam
-tricks, and 29 normal pages that look a bit like them. The score card scans all of them offline,
+`tests/practice` holds 88 harmless pages: 58 that copy known phishing, AiTM, malware and scam
+tricks, and 30 normal pages that look a bit like them. The score card scans all of them offline,
 without threat feeds, and counts what SOC Box says:
 
 ```bash
@@ -496,11 +496,11 @@ python -m tests.practice.run a m05      # only the AiTM pages and m05
 
 | Practice pages | Total | Malicious | Needs a look | No warning | Right type |
 |---|---|---|---|---|---|
-| Phishing | 28 | 18 | 10 | 0 | 28 |
+| Phishing | 29 | 18 | 11 | 0 | 29 |
 | AiTM | 7 | 7 | 0 | 0 | 7 |
 | Malware | 18 | 15 | 3 | 0 | 17 |
 | Scams | 4 | 0 | 4 | 0 | 3 |
-| Normal pages | 29 | 0 | 0 | 29 |  |
+| Normal pages | 30 | 0 | 0 | 30 |  |
 
 Attacks score 50 to 96, normal pages 0 to 28.
 

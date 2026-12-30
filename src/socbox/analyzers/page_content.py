@@ -224,9 +224,7 @@ class PageContentAnalyzer(VisitAnalyzer):
         ) for i in soup.find_all("input"))
         facts.free_host = on_free_host(hostname, config)
         self._read_form(soup, facts)
-        title = soup.title.get_text(" ", strip=True)[:300].lower() if soup.title else ""
-        own_name = tldextract.extract(hostname).domain
-        facts.names_itself = len(own_name) >= 5 and own_name in title.replace(" ", "")
+        facts.names_itself = self._names_itself(soup, facts)
         facts.form_target = self._foreign_form_target(soup, hostname, password_only=True)
         if not owned_by_brand(hostname, config):
             self._read_sign_in(soup, facts, config)
@@ -292,6 +290,17 @@ class PageContentAnalyzer(VisitAnalyzer):
         )
 
     @staticmethod
+    def _names_itself(soup: BeautifulSoup, facts: PageFacts) -> bool:
+        """Does the page call itself by the name of its domain?"""
+        name = tldextract.extract(facts.host).domain.lower()
+        if len(name) < 5:
+            return False
+        title = soup.title.get_text(" ", strip=True)[:300] if soup.title else ""
+        site = soup.find("meta", property="og:site_name")
+        labels = f"{title} {str(site.get('content') or '')[:300] if site else ''}".lower()
+        return name in labels.replace(" ", "") or facts.text.lower().count(name) > 1
+
+    @staticmethod
     def _read_form(soup: BeautifulSoup, facts: PageFacts) -> None:
         """Note if the visitor has to give an ID number, and if a chat gets what they type."""
         fields = [
@@ -308,7 +317,8 @@ class PageContentAnalyzer(VisitAnalyzer):
         ])
         facts.asks_national_id = bool(fields) and _NATIONAL_ID.search(words) is not None
         # A contact form may well write to a chat. A page that only collects data may not.
-        if soup.find("textarea") is None and len(outermost(soup, "form")) < 2:
+        if soup.find("textarea") is None:
+            facts.several_forms = len(outermost(soup, "form")) > 1
             bot = _CHAT_BOT.search("\n".join(facts.scripts))
             facts.chat_bot = next(filter(None, bot.groups()), "") if bot else ""
 

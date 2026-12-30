@@ -197,7 +197,7 @@ def _proof(page: PageFacts, receiver: str, config: dict[str, Any]) -> str:
             f"The page sends the password to {receiver}, a service that only passes it on "
             f"to somebody. No real sign-in works like that."
         )
-    if page.asks_password and page.chat_bot:
+    if page.asks_password and page.chat_bot and not page.several_forms:
         return (
             f"The page asks for a password, and its script sends messages to a chat "
             f"({page.chat_bot}). No real sign-in works like that."

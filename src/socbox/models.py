@@ -121,7 +121,8 @@ class PageFacts:
     asks_password: bool = False
     asks_card: bool = False  # a field for the number of a payment card
     asks_national_id: bool = False  # such as a social security number or a Brazilian CPF
-    names_itself: bool = False  # the title holds the name of the domain
+    names_itself: bool = False  # the page calls itself by the name of its domain
+    several_forms: bool = False  # like a website with a login on it, or a page in steps
     disguised_password: str = ""  # label of a normal text field that asks for a password
     free_host: bool = False  # anybody can publish on this host within minutes
     form_target: str = ""  # other domain that a password form sends to
