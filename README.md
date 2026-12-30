@@ -25,7 +25,7 @@ SOC Box is an independent open-source project.
   - **Walks on like a victim** - types a made-up account or clicks "View document", to reach what is behind the first page. It never types on a known brand's own site. It leaves alone what would do something for a real person: buttons like Approve, Unsubscribe or Pay, a neutral "Continue" whose page, form or address says so, and forms for messages, cards and new accounts
   - **Screenshot of every screen**, with its address and what led to it
   - **File Download Analysis** - keeps the files that the page delivers, looks into archives, PDFs, Office files and shortcuts without running them, computes SHA-1 and SHA-256, queries VirusTotal and URLhaus
-  - **Threat Feed Integration** - VirusTotal (severity-aware detection scaling), Google Safe Browsing, AbuseIPDB, URLhaus
+  - **Threat Feed Integration** - VirusTotal (counts by number of engines), Google Safe Browsing, AbuseIPDB, URLhaus
   - **OSINT Link Panel** - one-click links to VirusTotal (including redirect hops), URLScan.io, AbuseIPDB, and more
   - **Cloudflare Bypass** - navigates past Cloudflare phishing interstitials for analysis
   - **DNS-over-HTTPS Fallback** - resolves domains blocked by ISP/router DNS filters
@@ -121,24 +121,24 @@ egress:
 
 ## Analyzers
 
-| Analyzer | Weight | What It Checks |
-|----------|--------|----------------|
-| **URL Lexical Analysis** | 20 | Domain age indicators, typosquatting (Levenshtein distance), suspicious TLDs, URL shorteners, excessive subdomains, IP-based URLs, homoglyph characters |
-| **WHOIS/DNS Inspection** | 15 | Domain registration age (from the registry over RDAP, or WHOIS where a country has no RDAP server), registrar privacy/proxy use, whether the domain resolves (NXDOMAIN), missing MX (email) records |
-| **HTTP Response Analysis** | 15 | All steps from the link to the landing page, also those made by scripts: redirect chains, missing security headers (CSP, X-Frame-Options), suspicious status codes, cross-domain redirects |
-| **Page Content Analysis** | 15 | Every screen of the visit as a browser shows it, frames included: login form detection, brand impersonation keywords, hidden form fields, credential harvesting patterns |
-| **Download Analysis** | 15 | Checks files that start by themselves or after a click: flags suspicious file extensions, computes SHA-1 and SHA-256, queries VirusTotal for file reputation |
-| **SSL/TLS Certificate** | 10 | Free-CA certificate on a brand-impersonating domain, very recently issued certs, SAN/hostname mismatch, expired certificates (cert parsed from DER so it works even when validation would fail) |
-| **Link Discovery** | 10 | Judges what was behind the buttons that the visit pressed: credential forms, other domains, and brand spoofing |
-| **Threat Feed Integration** | 0 | Queries VirusTotal, Google Safe Browsing, AbuseIPDB, and URLhaus for findings display; feed impact is scored via blended threat-feed signal below |
+| Analyzer | What It Checks |
+|----------|----------------|
+| **URL Lexical Analysis** | Domain age indicators, typosquatting (Levenshtein distance), suspicious TLDs, URL shorteners, excessive subdomains, IP-based URLs, homoglyph characters |
+| **WHOIS/DNS Inspection** | Domain registration age (from the registry over RDAP, or WHOIS where a country has no RDAP server), registrar privacy/proxy use, whether the domain resolves (NXDOMAIN), missing MX (email) records |
+| **HTTP Response Analysis** | All steps from the link to the landing page, also those made by scripts: redirect chains, missing security headers (CSP, X-Frame-Options), suspicious status codes, cross-domain redirects |
+| **Page Content Analysis** | Every screen of the visit as a browser shows it, frames included: login form detection, brand impersonation keywords, hidden form fields, credential harvesting patterns |
+| **Download Analysis** | Checks files that start by themselves or after a click: flags suspicious file extensions, computes SHA-1 and SHA-256, queries VirusTotal for file reputation |
+| **SSL/TLS Certificate** | Free-CA certificate on a brand-impersonating domain, very recently issued certs, SAN/hostname mismatch, expired certificates (cert parsed from DER so it works even when validation would fail) |
+| **Link Discovery** | Judges what was behind the buttons that the visit pressed: credential forms, other domains, and brand spoofing |
+| **Threat Feed Integration** | Queries VirusTotal, Google Safe Browsing, AbuseIPDB, and URLhaus |
 
 If the link leads to another domain, the checks of the address (URL, WHOIS/DNS, certificate, threat
 feeds) run for that domain too, and each finding names the domain that it is about.
 
 ## Verdicts
 
-An average over many small hints is a poor judge of a page that is plainly an attack. So the
-verdict (`src/socbox/verdict.py`) is made in three steps, and always comes with its reason:
+SOC Box adds up everything that speaks for an attack to one score from 0 to 100. The score and a few
+guards make the verdict (`src/socbox/verdict.py`), and it always comes with its reason:
 
 1. **Proof decides.** Some findings have no harmless explanation. One of them means **Malicious**:
    - a page that names a known brand and asks for a password, on a domain that isn't the brand's,
@@ -152,33 +152,60 @@ verdict (`src/socbox/verdict.py`) is made in three steps, and always comes with 
    - a fake update or a fake download page of a known program
    - a file that hides what it is, such as an archive with `Invoice.js`, or one that a script of the
      page builds and that can run something
-   - a file that at least 3 VirusTotal engines or URLhaus know, a Google Safe Browsing match, or a security provider's warning page
+   - a file that at least 3 VirusTotal engines or URLhaus know, or a security provider's warning page
 2. **Strong hints stop the all-clear.** For example, a password page with a foreign brand but no
    second sign is **Uncertain**. So is a page that presents itself as a known brand on a host
    where anybody can publish, or on a domain that is only days old.
-3. **Otherwise the score decides.**
+3. **Otherwise the score decides.** Malicious without proof takes a strong threat feed or file clue, or
+   clues of at least two different kinds.
 
 | Verdict | Score | Meaning |
 |---------|-------|---------|
-| **Malicious** | 60-100 | Proof, or strong evidence from several sources |
-| **Uncertain** | 26-59 | A person should look at it |
-| **Nothing Found** | 0-25 | The page was checked and shows no signs of an attack. That is not proof that it is safe |
-| **Could Not Check** | any | SOC Box didn't get to see the page: no answer, an error, a CAPTCHA, an empty page |
+| **Malicious** | 70-100 | Proof, or strong evidence |
+| **Uncertain** | 31-69 | A person should look at it |
+| **Nothing Found** | 0-30 | The page was checked and shows no signs of an attack. That is not proof that it is safe |
+| **Could Not Check** | 0-30 | SOC Box didn't get to see the page: no answer, an error, a CAPTCHA, an empty page |
 
 Files get their own verdicts: **Malicious File Download** and **Suspicious File Download**.
 
 ### The score
 
-The score is the weighted average of the analyzers (0-100). A threat feed can only raise it:
-new phishing pages are in no feed yet, so a feed without a match says nothing. With a match, the
-score is 45% analyzers and 55% feeds (VirusTotal 35%, Google Safe Browsing 30%, AbuseIPDB 20%, URLhaus 15%),
-and strong matches set a minimum, for example 60 (Malicious) for 7 or more VirusTotal detections.
+Each clue takes away a share of the doubt that is left. A hint about the page takes away 50%, so 50% is
+left. If 5 VirusTotal engines (55%) know the page too, 55% of these 50% go as well: 22.5% doubt is left, and the
+score is 77.5. So a check without a result never lowers the score, and the order makes no difference.
 
-**Confidence** is 95% for proof, 75 to 95% for a high score, 30 to 80% for Uncertain, and at most
-85% for Nothing Found, depending on how many checks ran.
+| Kind | Clues and their weights |
+|------|-------------------------|
+| Page | Proof 95%, a hint 50% |
+| Threat feeds | VirusTotal by engines: 1 = 5%, 2 = 12%, 3 = 35%, 5 = 55%, 7 = 75%, 10 or more = 92%. Google Safe Browsing 92%. URLhaus 92% for the exact address, 45% for its host. AbuseIPDB 15%, or 0% if many sites share the IP address. A provider's warning page 90% |
+| File | Proof 95%, a hint 50%, a file that SOC Box can't clear 35% |
+| Web address | Lookalike name 25%, raw IP address or @ sign 20%, a brand in the name 15%, others 5 to 10% |
+| Domain | Newer than 30 days 20%, newer than 90 days 10%, certificate for another name 20%, others 5 to 10% |
+| Way to the page | Link shortener, many redirects, a sign-in form on another site, ...: 10% |
+
+- **Only the strongest clue of each kind counts.** VirusTotal's engines include Google Safe Browsing, so
+  two feeds are often the same news twice
+- **What honest sites have too weighs nothing** and is only noted: a login form, "login" in the address,
+  no mail server, no TLS, a brand in the title of an article
+- A threat feed weighs the same no matter which other feeds are set up. One that didn't answer isn't
+  counted as "no match"
+
+The weights are in one table in `src/socbox/scoring.py`.
+
+**Confidence** is the score for Malicious, at most 99%. For Nothing Found it says how much SOC Box could
+check, at most 85%: it gets lower if a click did nothing, the age of the domain is unknown, or a
+threat feed didn't answer, and is at most 65% without any threat feed. The other verdicts have no confidence (0 in the API).
+
+**These percentages are estimates, not measured probabilities.** 95% doesn't mean that 95 of 100 such
+pages are attacks. The weights come from the practice pages and two small live tests, and the good sites
+in those were all big companies. The [live test](#live-test) prints how well the score fits.
 
 ### Known limits
 
+- Clues of different kinds are treated as independent, which they aren't quite. A new domain with a lookalike
+  name counts a bit too much
+- A phishing page that no feed knows and that gives the detectors nothing to see is Nothing Found, also on
+  a new domain
 - A sign-in page drawn as a picture isn't recognized
 - The visit goes on for at most four steps. What comes after that is not seen
 - **A click can have a real effect.** If a button has a neutral text such as "Continue", a script behind it
@@ -279,10 +306,7 @@ api_keys:
 | Section | Key | Description |
 |---------|-----|-------------|
 | `api_keys` | `virustotal`, `google_safebrowsing`, `abuseipdb`, `urlhaus` | API keys for threat feed integration |
-| `scoring.weights` | `url_lexical`, `whois_dns`, `ssl_tls`, `http_response`, `page_content`, `link_discovery`, `download`, `threat_feeds` | Analyzer weight distribution (must sum to 100) |
-| `scoring.thresholds` | `safe`, `malicious` | Score boundaries for 3-tier risk categories |
-| `scoring.blend` | `analyzer_weight`, `feed_weight` | Relative weight of analyzers vs. threat feeds (must sum to 1.0) |
-| `scoring.feed_weights` | `VirusTotal`, `Google Safe Browsing`, `AbuseIPDB`, `URLhaus` | Per-feed weight distribution for blended scoring |
+| `scoring.thresholds` | `safe`, `malicious` | Up to `safe` (30) is Nothing Found, from `malicious` (70) on Malicious. Old settings for the score (`weights`, `blend`, `feed_weights`) are ignored with a warning |
 | `brands` | List of FQDNs | Brand names to check for impersonation/typosquatting |
 | `brand_domains` | Lists of domains per brand | Other domains that belong to the brand, so its real sign-in pages don't count as fake |
 | `brand_hosts` | List of hosts | Single hosts that belong to a brand although others publish on the same domain, such as `login.windows.net` |
@@ -346,6 +370,9 @@ and also what SOC Box would have said if no threat feed knew the page.
 ```bash
 docker compose exec socbox socbox-livetest --phishing 30
 ```
+
+`--good-list FILE` scans your own good sites instead (one URL per line). Small honest sites are the
+better test. The summary shows for each band of the score how many of the pages were phishing.
 
 The links are live. Run this in a virtual machine that can't reach the rest of your network and
 that you can throw away, not on your everyday PC. A scan opens each page in a real browser.
@@ -456,8 +483,8 @@ pytest
 
 ### Practice pages
 
-`tests/practice` holds 76 harmless pages: 55 that copy known phishing, AiTM, malware and scam
-tricks, and 21 normal pages that look a bit like them. The score card scans all of them offline,
+`tests/practice` holds 83 harmless pages: 55 that copy known phishing, AiTM, malware and scam
+tricks, and 28 normal pages that look a bit like them. The score card scans all of them offline,
 without threat feeds, and counts what SOC Box says:
 
 ```bash
@@ -471,7 +498,9 @@ python -m tests.practice.run a m05      # only the AiTM pages and m05
 | AiTM | 7 | 7 | 0 | 0 | 7 |
 | Malware | 18 | 15 | 3 | 0 | 17 |
 | Scams | 4 | 0 | 4 | 0 | 3 |
-| Normal pages | 21 | 0 | 0 | 21 |  |
+| Normal pages | 28 | 0 | 0 | 28 |  |
+
+Attacks score 50 to 96, normal pages 0 to 28.
 
 The detectors were written with these pages at hand, so real pages will do worse. The
 [live test](#live-test) measures that.

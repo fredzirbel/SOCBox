@@ -41,7 +41,6 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
     """
 
     name = "WHOIS/DNS Inspection"
-    weight = 15.0
 
     def analyze(self, url: str, config: dict[str, Any]) -> AnalyzerResult:
         """Run WHOIS and DNS checks against the URL's domain.
@@ -67,13 +66,10 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
         dns_findings = self._check_dns(domain, hostname)
         findings.extend(dns_findings)
 
-        score = min(100.0, sum(f.score_contribution for f in findings))
 
         return AnalyzerResult(
             analyzer_name=self.name,
             status=AnalyzerStatus.COMPLETED,
-            score=score,
-            max_weight=self.weight,
             findings=findings,
         )
 
@@ -99,8 +95,8 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
             findings.append(
                 Finding(
                     description="WHOIS lookup failed (domain may be unregistered or protected)",
-                    score_contribution=10.0,
                     severity="low",
+                    sign="age_unknown",
                 )
             )
             return findings
@@ -120,28 +116,32 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
                     findings.append(
                         Finding(
                             description=f"Domain registered very recently ({age_days} days ago)",
-                            score_contribution=30.0,
                             severity="high",
+                            sign="new_domain",
                         )
                     )
                 elif age_days < 90:
                     findings.append(
                         Finding(
                             description=f"Domain registered recently ({age_days} days ago)",
-                            score_contribution=15.0,
                             severity="medium",
+                            sign="young_domain",
                         )
                     )
             except (TypeError, AttributeError):
-                pass
+                creation_date = None
+        if not creation_date:
+            findings.append(
+                Finding("The registry doesn't say how old the domain is", "info", "age_unknown"),
+            )
 
         # Check privacy protection (common in phishing domains)
         if any(kw in registrar.lower() for kw in ["privacy", "proxy", "protect", "redacted"]):
             findings.append(
                 Finding(
                     description=f"Domain uses privacy/proxy registration: {registrar}",
-                    score_contribution=5.0,
                     severity="info",
+                    sign="private_owner",
                 )
             )
 
@@ -166,7 +166,6 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
             findings.append(
                 Finding(
                     description="DNS resolution failed",
-                    score_contribution=5.0,
                     severity="low",
                 )
             )
@@ -175,8 +174,8 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
             findings.append(
                 Finding(
                     description="Domain does not resolve (NXDOMAIN or no A record)",
-                    score_contribution=20.0,
                     severity="high",
+                    sign="no_dns",
                 )
             )
             return findings
@@ -190,8 +189,8 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
             findings.append(
                 Finding(
                     description="Domain has no MX records (no email infrastructure)",
-                    score_contribution=10.0,
                     severity="low",
+                    sign="no_mail",
                 )
             )
 

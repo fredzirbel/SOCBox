@@ -102,31 +102,12 @@ egress:
 ratelimit:
   scan_per_minute: 30   # per service-token / client IP
 
+# The score goes from 0 to 100. Up to "safe" is Nothing Found, from "malicious" on Malicious,
+# and in between Uncertain. The weights of the clues are in src/socbox/scoring.py.
 scoring:
-  weights:
-    # Analyzer weights are now validated and must sum to 100.
-    # Threat feeds are scored via scoring.blend/feed_weights (below), so
-    # the analyzer-layer threat_feeds weight is intentionally 0 to avoid
-    # double-counting the same feed signal.
-    url_lexical: 20
-    whois_dns: 15
-    ssl_tls: 10
-    http_response: 15
-    page_content: 15
-    link_discovery: 10
-    download: 15
-    threat_feeds: 0
   thresholds:
-    safe: 25
-    malicious: 60
-  blend:
-    analyzer_weight: 0.45
-    feed_weight: 0.55
-  feed_weights:
-    VirusTotal: 35
-    Google Safe Browsing: 30
-    AbuseIPDB: 20
-    URLhaus: 15
+    safe: 30
+    malicious: 70
 
 requests:
   timeout: 10

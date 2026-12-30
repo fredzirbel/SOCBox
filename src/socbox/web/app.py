@@ -316,12 +316,13 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
 
             analyzer_results = []
             for ar in rd.get("analyzer_results", []):
-                findings = [Finding(**f) for f in ar.get("findings", [])]
+                findings = [
+                    Finding(f["description"], f["severity"], f.get("sign", ""))
+                    for f in ar.get("findings", [])
+                ]
                 analyzer_results.append(AnalyzerResult(
                     analyzer_name=ar["analyzer_name"],
                     status=_as_map.get(ar["status"], AnalyzerStatus.COMPLETED),
-                    score=ar["score"],
-                    max_weight=ar["max_weight"],
                     findings=findings,
                     error_message=ar.get("error_message", ""),
                 ))
@@ -333,6 +334,7 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
                     details=fr.get("details", ""),
                     raw_response=fr.get("raw_response", {}),
                     display_order=fr.get("display_order", 99),
+                    answered=fr.get("answered", True),
                 )
                 for fr in rd.get("feed_results", [])
             ]

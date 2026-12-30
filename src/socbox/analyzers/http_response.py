@@ -17,7 +17,6 @@ class HTTPResponseAnalyzer(VisitAnalyzer):
     """
 
     name = "HTTP Response Analysis"
-    weight = 15.0
 
     def analyze(
         self, visit: Visit, facts: list[PageFacts], config: dict[str, Any],
@@ -25,7 +24,7 @@ class HTTPResponseAnalyzer(VisitAnalyzer):
         """Check the pages from the pasted link to the landing page."""
         if not visit.hops or not visit.hops[-1].status:
             return AnalyzerResult(
-                self.name, AnalyzerStatus.ERROR, 0.0, self.weight,
+                self.name, AnalyzerStatus.ERROR,
                 error_message="The site did not answer",
             )
         most = config.get("requests", {}).get("max_redirects", 10)
@@ -34,9 +33,8 @@ class HTTPResponseAnalyzer(VisitAnalyzer):
         ct_finding = self._check_content_type(visit.hops[-1])
         if ct_finding:
             findings.append(ct_finding)
-        score = min(100.0, sum(f.score_contribution for f in findings))
         return AnalyzerResult(
-            self.name, AnalyzerStatus.COMPLETED, score, self.weight, findings,
+            self.name, AnalyzerStatus.COMPLETED, findings,
         )
 
     @staticmethod
@@ -46,17 +44,21 @@ class HTTPResponseAnalyzer(VisitAnalyzer):
         chain = visit.redirect_chain
         count = len(chain) - 1
         if count > most:
-            findings.append(Finding(f"Excessive redirects (>{most})", 40.0, "high"))
+            findings.append(Finding(f"Excessive redirects (>{most})", "medium", "many_redirects"))
         elif count > 3:
-            findings.append(Finding(f"Long redirect chain ({count} redirects)", 15.0, "medium"))
+            findings.append(
+                Finding(f"Long redirect chain ({count} redirects)", "low", "many_redirects"),
+            )
         if chain:
             first, last = (tldextract.extract(u).registered_domain for u in (chain[0], chain[-1]))
             if first and last and first != last:
-                findings.append(Finding(f"Cross-domain redirect: {first} -> {last}", 20.0, "high"))
+                findings.append(
+                    Finding(f"Cross-domain redirect: {first} -> {last}", "low", "other_site"),
+                )
         schemes = [urlparse(hop.url).scheme for hop in visit.hops]
         if ("https", "http") in zip(schemes, schemes[1:]):
             findings.append(
-                Finding("Protocol downgrade detected (HTTPS -> HTTP)", 25.0, "high"),
+                Finding("Protocol downgrade detected (HTTPS -> HTTP)", "medium", "downgrade"),
             )
         return findings
 
@@ -72,8 +74,8 @@ class HTTPResponseAnalyzer(VisitAnalyzer):
                 findings.append(
                     Finding(
                         description="Missing X-Frame-Options and CSP headers (clickjacking risk)",
-                        score_contribution=5.0,
                         severity="info",
+                        sign="no_frame_rules",
                     )
                 )
 
@@ -85,8 +87,8 @@ class HTTPResponseAnalyzer(VisitAnalyzer):
                 findings.append(
                     Finding(
                         description=f"Server exposes technology stack: {headers['x-powered-by']}",
-                        score_contribution=3.0,
                         severity="info",
+                        sign="server_software",
                     )
                 )
 
@@ -112,8 +114,8 @@ class HTTPResponseAnalyzer(VisitAnalyzer):
                         f"Content-type mismatch: URL appears to be HTML "
                         f"but serves '{content_type}'"
                     ),
-                    score_contribution=15.0,
                     severity="medium",
+                    sign="file_type",
                 )
 
         # Flag executable/binary download regardless of URL pattern
@@ -128,8 +130,8 @@ class HTTPResponseAnalyzer(VisitAnalyzer):
         if ct_base in executable_types:
             return Finding(
                 description=f"URL serves executable download: {ct_base}",
-                score_contribution=15.0,
                 severity="medium",
+                sign="file_type",
             )
 
         return None

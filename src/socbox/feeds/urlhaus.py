@@ -53,9 +53,11 @@ class UrlhausFeed(BaseFeed):
                 )
             return FeedResult(self.name, False, "Not listed")
         except requests.HTTPError as exc:
-            return FeedResult(self.name, False, f"API returned status {exc.response.status_code}")
+            return FeedResult(
+                self.name, False, f"API returned status {exc.response.status_code}", answered=False,
+            )
         except (requests.RequestException, ValueError, AttributeError) as exc:
-            return FeedResult(self.name, False, f"Request failed: {exc}")
+            return FeedResult(self.name, False, f"Request failed: {exc}", answered=False)
 
     def file_name(self, sha256: str) -> str:
         """Return the malware family of a file, or "" if URLhaus names none.

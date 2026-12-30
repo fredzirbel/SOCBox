@@ -164,25 +164,19 @@ class PageContentAnalyzer(VisitAnalyzer):
     """
 
     name = "Page Content Analysis"
-    weight = 15.0
     known: frozenset[str] = frozenset()  # words of brand names
 
     def analyze(
         self, visit: Visit, facts: list[PageFacts], config: dict[str, Any],
     ) -> AnalyzerResult:
-        """Return the findings of the screen that looks worst."""
+        """Return the findings of all screens."""
         if not facts:
             return AnalyzerResult(
-                self.name, AnalyzerStatus.ERROR, 0.0, self.weight, error_message=visit.problem,
+                self.name, AnalyzerStatus.ERROR, error_message=visit.problem,
             )
-        scores = [min(100.0, sum(f.score_contribution for f in p.findings)) for p in facts]
-        worst = scores.index(max(scores))
-        findings = list(facts[worst].findings)
-        if visit.screens[worst].action:
-            findings.append(Finding(f"Seen after: {visit.screens[worst].action}", 0.0, "info"))
-        return AnalyzerResult(
-            self.name, AnalyzerStatus.COMPLETED, scores[worst], self.weight, findings,
-        )
+        # The same finding on two screens is one finding.
+        findings = {finding.description: finding for page in facts for finding in page.findings}
+        return AnalyzerResult(self.name, AnalyzerStatus.COMPLETED, list(findings.values()))
 
     def read(self, screen: Screen, visit: Visit, config: dict[str, Any]) -> PageFacts:
         """Turn one screen into facts for the verdict and findings for the report."""
@@ -195,7 +189,6 @@ class PageContentAnalyzer(VisitAnalyzer):
         if warning is None and self._is_cloudflare_warning(soup):
             warning = Finding(
                 description="Cloudflare blocked this page as suspected phishing",
-                score_contribution=30.0,
                 severity="high",
             )
         if warning is not None:
@@ -450,7 +443,6 @@ class PageContentAnalyzer(VisitAnalyzer):
                     "Cloudflare blocked this page as suspected phishing "
                     f"(HTTP {status_code})"
                 ),
-                score_contribution=30.0,
                 severity="high",
             )
         if "suspected malware" in body and "cloudflare" in body:
@@ -459,7 +451,6 @@ class PageContentAnalyzer(VisitAnalyzer):
                     "Cloudflare blocked this page as suspected malware "
                     f"(HTTP {status_code})"
                 ),
-                score_contribution=30.0,
                 severity="high",
             )
 
@@ -471,7 +462,6 @@ class PageContentAnalyzer(VisitAnalyzer):
                         "Cloudflare security block detected - page flagged "
                         f"as dangerous (HTTP {status_code})"
                     ),
-                    score_contribution=25.0,
                     severity="high",
                 )
 
@@ -482,7 +472,6 @@ class PageContentAnalyzer(VisitAnalyzer):
                     "Browser/proxy blocked this page as deceptive "
                     f"(HTTP {status_code})"
                 ),
-                score_contribution=30.0,
                 severity="high",
             )
 
@@ -543,8 +532,8 @@ class PageContentAnalyzer(VisitAnalyzer):
             if has_password or has_credential_field:
                 return Finding(
                     description="Page contains a login/credential entry form",
-                    score_contribution=20.0,
-                    severity="medium",
+                    severity="low",
+                    sign="login_form",
                 )
 
         return None
@@ -570,8 +559,8 @@ class PageContentAnalyzer(VisitAnalyzer):
                 f"(in title or heading: {prominent}) but domain is "
                 f"'{tldextract.extract(hostname).domain.lower() or hostname}'"
             ),
-            score_contribution=30.0 if prominent else 10.0,
-            severity="high" if prominent else "low",
+            severity="medium" if prominent else "low",
+            sign="brand_named",
         )
 
     @staticmethod
@@ -692,8 +681,8 @@ class PageContentAnalyzer(VisitAnalyzer):
         if len(suspicious_hidden) > 5:
             return Finding(
                 description=f"Page has {len(suspicious_hidden)} hidden form fields",
-                score_contribution=10.0,
                 severity="low",
+                sign="hidden_fields",
             )
 
         return None
@@ -714,8 +703,8 @@ class PageContentAnalyzer(VisitAnalyzer):
             if parent_form is None:
                 return Finding(
                     description="Password input found outside of a form element",
-                    score_contribution=15.0,
-                    severity="medium",
+                    severity="low",
+                    sign="password_alone",
                 )
 
         return None
@@ -740,8 +729,8 @@ class PageContentAnalyzer(VisitAnalyzer):
                 f"Form submits to external domain: {target} "
                 f"(page is on {tldextract.extract(hostname).registered_domain or hostname})"
             ),
-            score_contribution=25.0,
-            severity="high",
+            severity="medium",
+            sign="form_elsewhere",
         )
 
     @staticmethod
@@ -786,8 +775,8 @@ class PageContentAnalyzer(VisitAnalyzer):
             if len(matches) >= 2:
                 return Finding(
                     description=f"Inline script accesses sensitive APIs: {', '.join(matches)}",
-                    score_contribution=15.0,
-                    severity="medium",
+                    severity="low",
+                    sign="script_apis",
                 )
 
         return None

@@ -262,6 +262,7 @@ class GoogleSafeBrowsingFeed(BaseFeed):
                     feed_name=self.name,
                     matched=False,
                     details=f"API returned status {self._error_status}",
+                    answered=False,
                 )
 
             return FeedResult(
@@ -276,4 +277,5 @@ class GoogleSafeBrowsingFeed(BaseFeed):
                 matched=False,
                 # The key is part of the address, and errors quote the address.
                 details=f"Request failed: {e}".replace(self.api_key, "***"),
+                answered=False,
             )

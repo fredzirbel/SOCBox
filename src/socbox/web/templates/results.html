@@ -317,7 +317,7 @@
             <h3>Threat feeds</h3>
             <ul>
                 {% for f in r.feed_results | sort(attribute="display_order") | sort(attribute="matched", reverse=true) %}
-                <li><strong>{{ f.feed_name }}</strong>: {{ "match" if f.matched else "no match" }}{% if f.details %}, {{ f.details }}{% endif %}</li>
+                <li><strong>{{ f.feed_name }}</strong>: {{ "match" if f.matched else "no match" if f.answered else "didn't answer" }}{% if f.details %}, {{ f.details }}{% endif %}</li>
                 {% endfor %}
             </ul>
             {% endif %}
@@ -332,7 +332,7 @@
             {% endif %}
 
             <h3>Score: {{ "%.0f" | format(r.overall_score) }} of 100</h3>
-            {% if breakdown %}
+            {% if "composite" in breakdown %}
             <p class="muted">
                 Average of all checks: {{ "%.1f" | format(breakdown.composite) }}.
                 {% if breakdown.get("raised_to") is not none %}The reasons above raised it.{% endif %}

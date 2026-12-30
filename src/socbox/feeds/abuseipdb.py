@@ -7,6 +7,9 @@ import requests
 from socbox.feeds.base import BaseFeed
 from socbox.models import FeedResult
 
+# AbuseIPDB's names for the addresses of web hosts and CDNs
+_SHARED = ("Data Center/Web Hosting/Transit", "Content Delivery Network")
+
 
 class AbuseIPDBFeed(BaseFeed):
     """Check resolved IPs against AbuseIPDB.
@@ -43,6 +46,7 @@ class AbuseIPDBFeed(BaseFeed):
                 feed_name=self.name,
                 matched=False,
                 details="No IP address to check (DNS resolution may have failed)",
+                answered=False,
             )
 
         try:
@@ -64,6 +68,7 @@ class AbuseIPDBFeed(BaseFeed):
                     feed_name=self.name,
                     matched=False,
                     details=f"API returned status {response.status_code}",
+                    answered=False,
                 )
 
             data = response.json().get("data", {})
@@ -71,6 +76,11 @@ class AbuseIPDBFeed(BaseFeed):
             total_reports = data.get("totalReports", 0)
             country = data.get("countryCode", "??")
             isp = data.get("isp", "unknown")
+
+            # Behind such an address are thousands of sites, and the reports are about any of
+            # them. Nearly all websites have one, so this feed rarely counts.
+            usage = str(data.get("usageType") or "")
+            shared = bool(data.get("isWhitelisted")) or usage in _SHARED
 
             if confidence >= 50:
                 return FeedResult(
@@ -80,8 +90,9 @@ class AbuseIPDBFeed(BaseFeed):
                         f"Abuse confidence: {confidence}%, "
                         f"{total_reports} reports, "
                         f"ISP: {isp}, Country: {country}"
+                        + (". Many sites share this address, so it doesn't count" if shared else "")
                     ),
-                    raw_response=data,
+                    raw_response={**data, "shared": shared},
                 )
 
             if confidence > 0:
@@ -105,4 +116,5 @@ class AbuseIPDBFeed(BaseFeed):
                 feed_name=self.name,
                 matched=False,
                 details=f"Request failed: {e}",
+                answered=False,
             )

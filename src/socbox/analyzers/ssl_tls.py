@@ -35,7 +35,6 @@ class SSLTLSAnalyzer(BaseAnalyzer):
     """
 
     name = "SSL/TLS Certificate"
-    weight = 15.0
 
     def analyze(self, url: str, config: dict[str, Any]) -> AnalyzerResult:
         """Retrieve and inspect the SSL certificate for the URL's host.
@@ -55,13 +54,11 @@ class SSLTLSAnalyzer(BaseAnalyzer):
             return AnalyzerResult(
                 analyzer_name=self.name,
                 status=AnalyzerStatus.COMPLETED,
-                score=20.0,
-                max_weight=self.weight,
                 findings=[
                     Finding(
                         description="Site uses HTTP (no TLS encryption)",
-                        score_contribution=20.0,
-                        severity="medium",
+                        severity="low",
+                        sign="no_tls",
                     )
                 ],
             )
@@ -71,13 +68,11 @@ class SSLTLSAnalyzer(BaseAnalyzer):
             return AnalyzerResult(
                 analyzer_name=self.name,
                 status=AnalyzerStatus.COMPLETED,
-                score=25.0,
-                max_weight=self.weight,
                 findings=[
                     Finding(
                         description="Could not retrieve SSL certificate",
-                        score_contribution=25.0,
-                        severity="medium",
+                        severity="low",
+                        sign="no_certificate",
                     )
                 ],
             )
@@ -95,13 +90,10 @@ class SSLTLSAnalyzer(BaseAnalyzer):
             if result is not None:
                 findings.append(result)
 
-        score = min(100.0, sum(f.score_contribution for f in findings))
 
         return AnalyzerResult(
             analyzer_name=self.name,
             status=AnalyzerStatus.COMPLETED,
-            score=score,
-            max_weight=self.weight,
             findings=findings,
         )
 
@@ -227,8 +219,8 @@ class SSLTLSAnalyzer(BaseAnalyzer):
                         f"Free certificate (issued by '{issuer_str}') on domain "
                         f"that contains brand name '{brand_name}'"
                     ),
-                    score_contribution=25.0,
                     severity="high",
+                    sign="brand_in_name",
                 )
 
         return None
@@ -251,8 +243,8 @@ class SSLTLSAnalyzer(BaseAnalyzer):
         if age_days < 7:
             return Finding(
                 description=f"Certificate issued very recently ({age_days} days ago)",
-                score_contribution=15.0,
                 severity="medium",
+                sign="new_certificate",
             )
         return None
 
@@ -290,8 +282,8 @@ class SSLTLSAnalyzer(BaseAnalyzer):
                 f"Certificate is not valid for hostname '{hostname}' "
                 f"(covers: {', '.join(names[:3])})"
             ),
-            score_contribution=30.0,
             severity="high",
+            sign="wrong_certificate",
         )
 
     @staticmethod
@@ -324,7 +316,7 @@ class SSLTLSAnalyzer(BaseAnalyzer):
         if expiry_date < datetime.now(timezone.utc):
             return Finding(
                 description="SSL certificate is expired",
-                score_contribution=25.0,
                 severity="high",
+                sign="expired_certificate",
             )
         return None

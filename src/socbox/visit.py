@@ -408,6 +408,7 @@ class Visit:
     external_apps: list[str] = field(default_factory=list)  # such as search-ms:query=...
     captcha: str = ""  # "solved", or "closed" if a person was asked in vain
     problem: str = ""  # why the page could not be seen, or not to the end
+    dead_step: str = ""  # the last action, if nothing came of it
     folder: str = ""  # holds the downloads
 
     @property
@@ -475,6 +476,7 @@ def open_link(
         visitor.run()
     except Exception as exc:
         logger.warning("The visit to %s ended early: %s", url, exc)
+        visit.dead_step = visitor.action
     finally:
         visitor.close()
     if visitor.stuck or visitor.watchdog.fired:
@@ -1043,9 +1045,12 @@ class _Visitor:
                 break
             # With a file in hand there is nothing more to get. And a page that
             # does not react won't do so next time.
-            if self.visit.downloads or not (
+            if self.visit.downloads:
+                break
+            if not (
                 new_screen or len(self.visit.clipboard) + len(self.visit.external_apps) > before
             ):
+                self.visit.dead_step = self.action
                 break
 
     def _settle_after_step(self, windows: int) -> bool:

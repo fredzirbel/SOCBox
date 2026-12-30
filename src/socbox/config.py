@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,8 @@ from typing import Any
 import yaml
 
 from socbox.egress import parse_upstream
+
+logger = logging.getLogger(__name__)
 
 # Mapping of environment variable names to config api_keys entries.
 _ENV_KEY_MAP: dict[str, str] = {
@@ -20,24 +23,8 @@ _ENV_KEY_MAP: dict[str, str] = {
     "IPINFO_API_KEY": "ipinfo",
 }
 
-_EXPECTED_SCORING_WEIGHT_KEYS = {
-    "url_lexical",
-    "whois_dns",
-    "ssl_tls",
-    "http_response",
-    "page_content",
-    "link_discovery",
-    "download",
-    "threat_feeds",
-}
-
-_EXPECTED_FEED_WEIGHT_KEYS = {
-    "VirusTotal",
-    "Google Safe Browsing",
-    "AbuseIPDB",
-    "URLhaus",
-}
-
+# The score before December 2026 was an average with these weights.
+_OLD_SCORING_KEYS = ("weights", "blend", "feed_weights")
 
 # Search for config in common locations
 _POSSIBLE_CONFIG_PATHS = [
@@ -85,29 +72,6 @@ def _validate_scoring_config(config: dict[str, Any]) -> None:
     if not isinstance(scoring, dict):
         raise ValueError("Config key 'scoring' must be a mapping")
 
-    weights = scoring.get("weights", {})
-    if not isinstance(weights, dict):
-        raise ValueError("Config key 'scoring.weights' must be a mapping")
-
-    missing_weight_keys = sorted(_EXPECTED_SCORING_WEIGHT_KEYS - set(weights.keys()))
-    extra_weight_keys = sorted(set(weights.keys()) - _EXPECTED_SCORING_WEIGHT_KEYS)
-    if missing_weight_keys:
-        raise ValueError(
-            "Missing scoring.weights keys: " + ", ".join(missing_weight_keys)
-        )
-    if extra_weight_keys:
-        raise ValueError(
-            "Unknown scoring.weights keys: " + ", ".join(extra_weight_keys)
-        )
-
-    weight_total = 0.0
-    for key in _EXPECTED_SCORING_WEIGHT_KEYS:
-        weight_total += _require_numeric(weights, key, min_value=0.0)
-    if abs(weight_total - 100.0) > 0.001:
-        raise ValueError(
-            f"scoring.weights must sum to 100.0 (got {weight_total:.3f})"
-        )
-
     thresholds = scoring.get("thresholds", {})
     if not isinstance(thresholds, dict):
         raise ValueError("Config key 'scoring.thresholds' must be a mapping")
@@ -118,36 +82,20 @@ def _validate_scoring_config(config: dict[str, Any]) -> None:
             "scoring.thresholds.safe must be less than scoring.thresholds.malicious"
         )
 
-    blend = scoring.get("blend", {})
-    if not isinstance(blend, dict):
-        raise ValueError("Config key 'scoring.blend' must be a mapping")
-    analyzer_weight = _require_numeric(blend, "analyzer_weight", min_value=0.0)
-    feed_weight = _require_numeric(blend, "feed_weight", min_value=0.0)
-    if abs((analyzer_weight + feed_weight) - 1.0) > 0.001:
-        raise ValueError(
-            "scoring.blend.analyzer_weight + scoring.blend.feed_weight must equal 1.0"
-        )
 
-    feed_weights = scoring.get("feed_weights", {})
-    if not isinstance(feed_weights, dict):
-        raise ValueError("Config key 'scoring.feed_weights' must be a mapping")
-    missing_feed_weight_keys = sorted(_EXPECTED_FEED_WEIGHT_KEYS - set(feed_weights.keys()))
-    extra_feed_weight_keys = sorted(set(feed_weights.keys()) - _EXPECTED_FEED_WEIGHT_KEYS)
-    if missing_feed_weight_keys:
-        raise ValueError(
-            "Missing scoring.feed_weights keys: " + ", ".join(missing_feed_weight_keys)
+def _drop_old_scoring(config: dict[str, Any], path: Path) -> dict[str, Any]:
+    """Leave out settings of the old score, so that an old file doesn't stop SOC Box.
+
+    Thresholds next to them belong to the old scale, so they go too.
+    """
+    scoring = config.get("scoring")
+    if isinstance(scoring, dict) and any(key in scoring for key in _OLD_SCORING_KEYS):
+        logger.warning(
+            "%s has settings of the old score (%s). SOC Box ignores its whole scoring section.",
+            path, ", ".join(key for key in _OLD_SCORING_KEYS if key in scoring),
         )
-    if extra_feed_weight_keys:
-        raise ValueError(
-            "Unknown scoring.feed_weights keys: " + ", ".join(extra_feed_weight_keys)
-        )
-    feed_weight_total = 0.0
-    for key in _EXPECTED_FEED_WEIGHT_KEYS:
-        feed_weight_total += _require_numeric(feed_weights, key, min_value=0.0)
-    if abs(feed_weight_total - 100.0) > 0.001:
-        raise ValueError(
-            f"scoring.feed_weights must sum to 100.0 (got {feed_weight_total:.3f})"
-        )
+        return {key: value for key, value in config.items() if key != "scoring"}
+    return config
 
 
 def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
@@ -171,7 +119,7 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     if local_path.exists():
         with open(local_path, "r", encoding="utf-8") as f:
             local_config = yaml.safe_load(f) or {}
-        config = _deep_merge(config, local_config)
+        config = _deep_merge(config, _drop_old_scoring(local_config, local_path))
 
     # Apply user-specified config on top
     if config_path is not None:
@@ -179,7 +127,7 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
         if user_path.exists():
             with open(user_path, "r", encoding="utf-8") as f:
                 user_config = yaml.safe_load(f) or {}
-            config = _deep_merge(config, user_config)
+            config = _deep_merge(config, _drop_old_scoring(user_config, user_path))
 
     # Overlay API keys from environment variables (highest priority).
     # This allows Docker users to pass keys via `docker compose` environment

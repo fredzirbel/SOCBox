@@ -78,6 +78,7 @@ class VirusTotalFeed(BaseFeed):
                     feed_name=self.name,
                     matched=False,
                     details=f"API returned status {response.status_code}",
+                    answered=False,
                 )
 
             data = response.json()
@@ -89,16 +90,14 @@ class VirusTotalFeed(BaseFeed):
             total = scanned_engine_total(stats)
 
             detection_count = malicious + suspicious
-            detection_rate = detection_count / total if total > 0 else 0.0
 
             details = (
                 f"{malicious} malicious, {suspicious} suspicious "
                 f"detections out of {total} engines"
             )
 
-            # Require at least 3 detections or >5% detection rate to
-            # avoid false positives from a single noisy engine
-            if detection_count >= 3 or detection_rate > 0.05:
+            # A single noisy engine is no match.
+            if detection_count >= 3:
                 return FeedResult(
                     feed_name=self.name,
                     matched=True,
@@ -111,6 +110,7 @@ class VirusTotalFeed(BaseFeed):
                     feed_name=self.name,
                     matched=False,
                     details=f"Low confidence: {details}",
+                    raw_response=stats,  # one or two engines count a little
                 )
 
             return FeedResult(
@@ -124,4 +124,5 @@ class VirusTotalFeed(BaseFeed):
                 feed_name=self.name,
                 matched=False,
                 details=f"Request failed: {e}",
+                answered=False,
             )

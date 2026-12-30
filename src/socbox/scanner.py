@@ -16,6 +16,7 @@ from playwright.sync_api import Browser, Playwright, sync_playwright
 from socbox import egress
 from socbox.analyzers import ADDRESS_ANALYZERS, VISIT_ANALYZERS
 from socbox.analyzers.page_content import PageContentAnalyzer
+from socbox.brands import owned_by_brand
 from socbox.browser import launch_browser
 from socbox.classification import classify
 from socbox.detectors import aitm, malware, oauth, phishing
@@ -27,30 +28,21 @@ from socbox.models import (
     PageFacts,
     ScanReport,
 )
-from socbox.scoring import score_breakdown
+from socbox.scoring import Check, feed_weight
 from socbox.verdict import decide, outside_evidence
 from socbox.visit import EventCallback, Screen, Visit, open_link, screenshots
 
 logger = logging.getLogger(__name__)
 
-# How many points make a finding about an address a second sign against a page
-# (raw IP address, lookalike name, new domain, ...).
-_ADDRESS_SIGN_POINTS = 15.0
+# Findings about an address that count as a second sign against a page. A missing mail or DNS
+# record can't be one: the page was just shown.
+_ADDRESS_SIGNS = frozenset({
+    "raw_ip", "typosquat", "at_sign", "foreign_letters", "tld", "hyphens", "deep_subdomain",
+    "encoded", "shortener", "new_domain", "young_domain",
+})
 
 # The one analyzer that needs no network
 _PASSIVE = "URL Lexical Analysis"
-
-# Config key mapping for analyzer weights.
-_ANALYZER_WEIGHT_KEYS = {
-    "URL Lexical Analysis": "url_lexical",
-    "WHOIS/DNS Inspection": "whois_dns",
-    "SSL/TLS Certificate": "ssl_tls",
-    "HTTP Response Analysis": "http_response",
-    "Page Content Analysis": "page_content",
-    "Link Discovery Analysis": "link_discovery",
-    "Download Analysis": "download",
-    "Threat Feed Integration": "threat_feeds",
-}
 
 # ---------------------------------------------------------------------------
 # Thread-local browser pool
@@ -267,10 +259,7 @@ def scan_url(
         emit("file_download", {"info": asdict(file)})
     ran = {r.analyzer_name for r in results}
     results += [
-        AnalyzerResult(
-            cls.name, AnalyzerStatus.SKIPPED, 0.0, _weight(cls, config),
-            error_message=skipped,
-        )
+        AnalyzerResult(cls.name, AnalyzerStatus.SKIPPED, error_message=skipped)
         for cls in [*ADDRESS_ANALYZERS, *VISIT_ANALYZERS] if cls.name not in ran
     ]
 
@@ -289,6 +278,7 @@ def scan_url(
     ]
     verdict = decide(
         results, feeds, [*outside_evidence(pages, file), *evidence], file, landing.problem, config,
+        _checks(visit, results, feeds, landing, config),
     )
     if pages and visit.problem and verdict.reason != visit.problem:
         verdict.reasons.append(visit.problem)
@@ -296,8 +286,7 @@ def scan_url(
     # uses it: a page that VirusTotal lists says little about how well SOC Box
     # recognizes new ones.
     own_verdict = decide(
-        [r for r in results if r.analyzer_name != "Threat Feed Integration"], [], evidence, file,
-        landing.problem or landing.blocked_as, config,
+        results, [], evidence, file, landing.problem or landing.blocked_as, config,
     )
 
     # Name the attack techniques of each screen (ClickFix, encoded command, phishing, ...).
@@ -308,11 +297,6 @@ def scan_url(
         )
     }.values())
 
-    # Per-analyzer contribution breakdown for the analyst-facing table.
-    breakdown = score_breakdown(results, feeds, config)
-    breakdown["raised_to"] = (
-        verdict.score if verdict.score > breakdown["composite"] + 0.05 else None
-    )
     emit("score", {
         "overall_score": verdict.score,
         "confidence": verdict.confidence,
@@ -322,7 +306,7 @@ def scan_url(
         "reasons": verdict.reasons,
     })
     emit("classifications", {"classifications": [asdict(c) for c in classifications]})
-    emit("score_breakdown", breakdown)
+    emit("score_breakdown", verdict.breakdown)
 
     pictures = screenshots(visit)
     return ScanReport(
@@ -343,7 +327,7 @@ def scan_url(
         file_download=file,
         screens=pictures,
         threat_classifications=classifications,
-        score_breakdown=breakdown,
+        score_breakdown=verdict.breakdown,
         final_url=visit.landing_url,
         page_text=landing.text,
         verdict_without_feeds=own_verdict.category.value,
@@ -358,22 +342,15 @@ def _domain(url: str) -> str:
     return tldextract.extract(host).registered_domain or host
 
 
-def _weight(analyzer_cls: Any, config: dict[str, Any]) -> float:
-    """Scoring policy lives in the config, not in the classes."""
-    weights = config.get("scoring", {}).get("weights", {})
-    return float(weights.get(_ANALYZER_WEIGHT_KEYS.get(analyzer_cls.name), analyzer_cls.weight))
-
-
 def _run(analyzer_cls: Any, config: dict[str, Any], *args: Any) -> tuple[Any, AnalyzerResult]:
     """Run one analyzer. An error in it must not stop the scan."""
     analyzer = analyzer_cls()
-    analyzer.weight = _weight(analyzer_cls, config)
     try:
         return analyzer, analyzer.analyze(*args)
     except Exception as exc:
         logger.warning("%s failed: %s", analyzer.name, exc)
         return analyzer, AnalyzerResult(
-            analyzer.name, AnalyzerStatus.ERROR, 0.0, analyzer.weight, error_message=str(exc),
+            analyzer.name, AnalyzerStatus.ERROR, error_message=str(exc),
         )
 
 
@@ -396,12 +373,14 @@ def _name_domain(domain: str, result: AnalyzerResult, feeds: list[FeedResult]) -
 def _merge(results: list[AnalyzerResult]) -> AnalyzerResult:
     """Make one result of one analyzer's answers for the pasted and the landing domain."""
     done = [r for r in results if r.status is AnalyzerStatus.COMPLETED] or results
-    worst = max(done, key=lambda r: r.score)
-    return replace(worst, findings=[f for r in done for f in r.findings])
+    return replace(done[0], findings=[f for r in done for f in r.findings])
 
 
 def _merge_feeds(feeds: list[FeedResult]) -> list[FeedResult]:
-    """Keep one answer of each feed: the one with the most detections."""
+    """Keep one answer of each feed: the one that weighs the most.
+
+    Without a match, an error comes first. Then nobody knows about one of the domains.
+    """
     best: dict[str, FeedResult] = {}
     for feed in feeds:
         known = best.get(feed.feed_name)
@@ -410,25 +389,50 @@ def _merge_feeds(feeds: list[FeedResult]) -> list[FeedResult]:
     return list(best.values())
 
 
-def _hits(feed: FeedResult) -> tuple[bool, int]:
-    counts = feed.raw_response or {}
-    return feed.matched, counts.get("malicious", 0) + counts.get("suspicious", 0)
+def _hits(feed: FeedResult) -> tuple[float, bool, bool]:
+    return feed_weight(feed), feed.matched, not feed.answered
+
+
+def _checks(
+    visit: Visit, results: list[AnalyzerResult], feeds: list[FeedResult], landing: PageFacts,
+    config: dict[str, Any],
+) -> list[Check]:
+    """Say what SOC Box could find out. What it couldn't makes Nothing Found less sure."""
+    seen = "Saw the page" if visit.screens else "Looked into the file"
+    checks = [Check("Did not see the page" if landing.problem else seen, not landing.problem)]
+    if visit.screens and not landing.problem:
+        walked = visit.screens[visit.landing + 1:] or visit.clipboard or visit.external_apps
+        if owned_by_brand(host_of(visit.screens[-1].url), config):
+            checks.append(Check("Typed nothing, the site belongs to a known brand", True))
+        elif not config.get("interaction", {}).get("enabled", False):
+            checks.append(Check("Clicked nothing, the settings say so", False, 10.0))
+        elif visit.dead_step:
+            checks.append(Check(f"{visit.dead_step}, but nothing happened", False, 10.0))
+        else:
+            checks.append(Check(
+                "Clicked through the page" if walked else "Found nothing to click", True,
+            ))
+    known = any(
+        r.analyzer_name == "WHOIS/DNS Inspection" and r.status is AnalyzerStatus.COMPLETED
+        and not any(f.sign == "age_unknown" for f in r.findings) for r in results
+    )
+    checks.append(Check(f"Age of the domain {'known' if known else 'unknown'}", known, 5.0))
+    checks += [
+        Check(f"{feed.feed_name} {'answered' if feed.answered else 'did not answer'}",
+              feed.answered, 20.0 / len(feeds)) for feed in feeds
+    ] or [Check("No threat feed was asked", False, 20.0)]
+    return checks
 
 
 def _note_address(page: PageFacts, results: list[AnalyzerResult]) -> None:
     """Note what makes the address of a page suspicious, for the detectors."""
     for result in results:
-        whois = result.analyzer_name == "WHOIS/DNS Inspection"
         for finding in result.findings:
             text = finding.description
             sentence = text[0].lower() + text[1:]
-            if text.startswith("Domain registered very recently"):
+            if finding.sign == "new_domain":
                 page.new_domain = page.new_domain or sentence
-            if text.startswith("Certificate issued very recently"):
+            if finding.sign == "new_certificate":
                 page.new_certificate = page.new_certificate or sentence
-            # Of the WHOIS findings, only a new domain counts. A missing DNS record
-            # can't be a sign against a page that was just shown.
-            if finding.score_contribution >= _ADDRESS_SIGN_POINTS and (
-                result.analyzer_name == "URL Lexical Analysis" or (whois and "registered" in text)
-            ):
+            if finding.sign in _ADDRESS_SIGNS:
                 page.address_sign = page.address_sign or sentence

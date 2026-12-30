@@ -5,21 +5,17 @@ from socbox.scanner import scan_url
 
 class _LexicalAnalyzer(BaseAnalyzer):
     name = "URL Lexical Analysis"
-    weight = 20.0
 
     def analyze(self, *args):  # type: ignore[override]
         return AnalyzerResult(
             analyzer_name=self.name,
             status=AnalyzerStatus.COMPLETED,
-            score=0.0,
-            max_weight=self.weight,
             findings=[],
         )
 
 
 class _HTTPAnalyzer(BaseAnalyzer):
     name = "HTTP Response Analysis"
-    weight = 15.0
 
     def analyze(self, *args):  # type: ignore[override]
         raise AssertionError("HTTP analyzer should be skipped in passive mode")
@@ -28,24 +24,7 @@ class _HTTPAnalyzer(BaseAnalyzer):
 def _config() -> dict:
     return {
         "scoring": {
-            "weights": {
-                "url_lexical": 20,
-                "whois_dns": 15,
-                "ssl_tls": 10,
-                "http_response": 15,
-                "page_content": 15,
-                "link_discovery": 10,
-                "download": 15,
-                "threat_feeds": 0,
-            },
-            "thresholds": {"safe": 25, "malicious": 60},
-            "blend": {"analyzer_weight": 0.45, "feed_weight": 0.55},
-            "feed_weights": {
-                "VirusTotal": 35,
-                "Google Safe Browsing": 30,
-                "AbuseIPDB": 20,
-                "URLhaus": 15,
-            },
+            "thresholds": {"safe": 30, "malicious": 70},
         }
     }
 

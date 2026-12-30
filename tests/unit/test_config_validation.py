@@ -1,53 +1,46 @@
+import logging
+
 import pytest
 
-from socbox.config import _validate_scoring_config
+from socbox.config import _validate_scoring_config, load_config
 
 
-def _base_config() -> dict:
-    return {
-        "scoring": {
-            "weights": {
-                "url_lexical": 20,
-                "whois_dns": 15,
-                "ssl_tls": 10,
-                "http_response": 15,
-                "page_content": 15,
-                "link_discovery": 10,
-                "download": 15,
-                "threat_feeds": 0,
-            },
-            "thresholds": {"safe": 25, "malicious": 60},
-            "blend": {"analyzer_weight": 0.45, "feed_weight": 0.55},
-            "feed_weights": {
-                "VirusTotal": 35,
-                "Google Safe Browsing": 30,
-                "AbuseIPDB": 20,
-                "URLhaus": 15,
-            },
-        }
-    }
+def test_the_default_thresholds_are_valid() -> None:
+    _validate_scoring_config(load_config())
 
 
-def test_validate_scoring_config_accepts_valid_config() -> None:
-    _validate_scoring_config(_base_config())
+@pytest.mark.parametrize("thresholds, words", [
+    ({"safe": 70, "malicious": 60}, "must be less than"),
+    ({"safe": "low", "malicious": 60}, "must be a number"),
+    ({"safe": -1, "malicious": 60}, "must be >= 0"),
+])
+def test_bad_thresholds_stop_the_start(thresholds: dict, words: str) -> None:
+    with pytest.raises(ValueError, match=words):
+        _validate_scoring_config({"scoring": {"thresholds": thresholds}})
 
 
-def test_validate_scoring_config_rejects_bad_weight_sum() -> None:
-    cfg = _base_config()
-    cfg["scoring"]["weights"]["download"] = 14
-    with pytest.raises(ValueError, match="must sum to 100.0"):
-        _validate_scoring_config(cfg)
+OLD = """
+scoring:
+  weights: {url_lexical: 20, whois_dns: 15}
+  thresholds: {safe: 25, malicious: 60}
+  blend: {analyzer_weight: 0.45, feed_weight: 0.55}
+requests:
+  timeout: 7
+"""
 
 
-def test_validate_scoring_config_rejects_bad_blend_sum() -> None:
-    cfg = _base_config()
-    cfg["scoring"]["blend"] = {"analyzer_weight": 0.5, "feed_weight": 0.6}
-    with pytest.raises(ValueError, match="must equal 1.0"):
-        _validate_scoring_config(cfg)
+def test_settings_of_the_old_score_are_ignored_with_one_warning(tmp_path, caplog) -> None:
+    file = tmp_path / "local.yaml"
+    file.write_text(OLD, encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        config = load_config(file)
+    assert config["scoring"] == load_config()["scoring"]
+    assert config["requests"]["timeout"] == 7
+    [warning] = [r for r in caplog.records if r.name == "socbox.config"]
+    assert "weights, blend" in warning.getMessage()
 
 
-def test_validate_scoring_config_rejects_inverted_thresholds() -> None:
-    cfg = _base_config()
-    cfg["scoring"]["thresholds"] = {"safe": 70, "malicious": 60}
-    with pytest.raises(ValueError, match="must be less than"):
-        _validate_scoring_config(cfg)
+def test_own_thresholds_still_count(tmp_path) -> None:
+    file = tmp_path / "local.yaml"
+    file.write_text("scoring: {thresholds: {malicious: 80}}", encoding="utf-8")
+    assert load_config(file)["scoring"]["thresholds"] == {"safe": 30, "malicious": 80}

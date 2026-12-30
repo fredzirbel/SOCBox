@@ -34,7 +34,6 @@ class ThreatFeedAnalyzer(BaseAnalyzer):
     """
 
     name = "Threat Feed Integration"
-    weight = 20.0
 
     def __init__(self) -> None:
         """Initialize the analyzer with an empty feed results list."""
@@ -67,8 +66,6 @@ class ThreatFeedAnalyzer(BaseAnalyzer):
             return AnalyzerResult(
                 analyzer_name=self.name,
                 status=AnalyzerStatus.SKIPPED,
-                score=0.0,
-                max_weight=self.weight,
                 error_message="No threat feeds configured (add API keys to config)",
             )
 
@@ -84,69 +81,22 @@ class ThreatFeedAnalyzer(BaseAnalyzer):
             for future in concurrent.futures.as_completed(future_to_feed):
                 result, finding = future.result()
                 feed_results.append(result)
-                if finding is not None:
-                    findings.append(finding)
+                findings.append(finding)
 
         for fr in feed_results:
             fr.display_order = _FEED_DISPLAY_ORDER.get(fr.feed_name, 99)
         self.last_feed_results = feed_results
 
-        # Score scales with number of matched feeds AND detection severity.
-        # A single VT match with 10+ detections should score much higher
-        # than a single match with 3 detections.
-        score = self._compute_feed_score(feed_results)
-
         return AnalyzerResult(
             analyzer_name=self.name,
             status=AnalyzerStatus.COMPLETED,
-            score=score,
-            max_weight=self.weight,
             findings=findings,
         )
 
-    @staticmethod
-    def _compute_feed_score(feed_results: list[FeedResult]) -> float:
-        """Compute the analyzer score based on feed matches and severity.
-
-        Scales the score by VirusTotal detection count so that a URL
-        flagged by 10+ VT engines scores much higher than one with 3.
-
-        Args:
-            feed_results: List of FeedResult from all feeds.
-
-        Returns:
-            Analyzer score on a 0-100 scale.
-        """
-        matches = sum(1 for fr in feed_results if fr.matched)
-        if matches == 0:
-            return 0.0
-
-        # Base: each matched feed contributes 40 points (was 50)
-        base = min(100.0, matches * 40.0)
-
-        # VT severity multiplier based on detection count
-        vt_boost = 0.0
-        for fr in feed_results:
-            if fr.feed_name == "VirusTotal" and fr.matched and fr.raw_response:
-                malicious = fr.raw_response.get("malicious", 0)
-                suspicious = fr.raw_response.get("suspicious", 0)
-                detections = malicious + suspicious
-
-                if detections >= 20:
-                    vt_boost = 60.0
-                elif detections >= 10:
-                    vt_boost = 45.0
-                elif detections >= 5:
-                    vt_boost = 25.0
-                elif detections >= 3:
-                    vt_boost = 10.0
-
-        return min(100.0, base + vt_boost)
-
     def _check_feed(
         self, feed: Any, url: str, domain: str, ip: str | None
-    ) -> tuple[FeedResult, Finding | None]:
-        """Run a single feed check with error handling.
+    ) -> tuple[FeedResult, Finding]:
+        """Run a single feed check. An error in it must not stop the others.
 
         Args:
             feed: The feed instance to check.
@@ -155,30 +105,15 @@ class ThreatFeedAnalyzer(BaseAnalyzer):
             ip: Resolved IP address, or None.
 
         Returns:
-            Tuple of (FeedResult, Finding or None).
+            Tuple of (FeedResult, Finding).
         """
         try:
             result = feed.check(url, domain, ip)
-            if result.matched:
-                finding = Finding(
-                    description=f"{result.feed_name}: {result.details}",
-                    score_contribution=50.0,
-                    severity="critical",
-                )
-            else:
-                finding = Finding(
-                    description=f"{result.feed_name}: {result.details}",
-                    score_contribution=0.0,
-                    severity="info",
-                )
-            return result, finding
         except Exception as e:
-            result = FeedResult(
-                feed_name=feed.name,
-                matched=False,
-                details=f"Error: {e}",
-            )
-            return result, None
+            result = FeedResult(feed.name, False, f"Error: {e}", answered=False)
+        return result, Finding(
+            f"{result.feed_name}: {result.details}", "critical" if result.matched else "info",
+        )
 
     def _resolve_ip(self, hostname: str) -> str | None:
         """Resolve hostname to IP address.

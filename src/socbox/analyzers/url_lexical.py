@@ -23,7 +23,6 @@ class URLLexicalAnalyzer(BaseAnalyzer):
     """
 
     name = "URL Lexical Analysis"
-    weight = 20.0
 
     def analyze(self, url: str, config: dict[str, Any]) -> AnalyzerResult:
         """Run all lexical checks against the URL.
@@ -61,13 +60,10 @@ class URLLexicalAnalyzer(BaseAnalyzer):
                 else:
                     findings.append(result)
 
-        score = min(100.0, sum(f.score_contribution for f in findings))
 
         return AnalyzerResult(
             analyzer_name=self.name,
             status=AnalyzerStatus.COMPLETED,
-            score=score,
-            max_weight=self.weight,
             findings=findings,
         )
 
@@ -84,8 +80,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
             ip_address(hostname)
             return Finding(
                 description=f"URL uses raw IP address: {hostname}",
-                score_contribution=30.0,
                 severity="high",
+                sign="raw_ip",
             )
         except ValueError:
             return None
@@ -108,8 +104,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
                     f"Excessive subdomain depth ({len(parts)} levels):"
                     f" {extracted.subdomain}"
                 ),
-                score_contribution=20.0,
                 severity="medium",
+                sign="deep_subdomain",
             )
         return None
 
@@ -127,8 +123,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
         if hostname.lower() in [s.lower() for s in shorteners]:
             return Finding(
                 description=f"URL shortener detected: {hostname}",
-                score_contribution=15.0,
                 severity="medium",
+                sign="shortener",
             )
         return None
 
@@ -146,8 +142,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
         if encoded_count > 3 and decoded != url:
             return Finding(
                 description=f"URL contains {encoded_count} percent-encoded characters",
-                score_contribution=15.0,
                 severity="medium",
+                sign="encoded",
             )
         return None
 
@@ -168,8 +164,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
         if tld in suspicious_tlds:
             return Finding(
                 description=f"Suspicious TLD detected: {tld}",
-                score_contribution=15.0,
                 severity="medium",
+                sign="tld",
             )
         return None
 
@@ -208,8 +204,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
                         f"Possible typosquatting: '{domain}' is {dist} edit(s) "
                         f"away from '{brand_name}'"
                     ),
-                    score_contribution=35.0,
                     severity="high",
+                    sign="typosquat",
                 )
 
         return None
@@ -227,8 +223,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
         if "@" in (parsed.netloc or ""):
             return Finding(
                 description="URL contains @ symbol, which can disguise the real destination",
-                score_contribution=25.0,
                 severity="high",
+                sign="at_sign",
             )
         return None
 
@@ -244,8 +240,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
         if len(url) > 100:
             return Finding(
                 description=f"Excessively long URL ({len(url)} characters)",
-                score_contribution=10.0,
                 severity="low",
+                sign="long_url",
             )
         return None
 
@@ -275,8 +271,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
         if matches:
             return Finding(
                 description=f"Suspicious path keywords: {', '.join(matches)}",
-                score_contribution=10.0,
                 severity="low",
+                sign="path_words",
             )
         return None
 
@@ -292,8 +288,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
         if hostname.count("-") >= 3:
             return Finding(
                 description=f"Hostname contains {hostname.count('-')} hyphens",
-                score_contribution=15.0,
                 severity="medium",
+                sign="hyphens",
             )
         return None
 
@@ -311,8 +307,8 @@ class URLLexicalAnalyzer(BaseAnalyzer):
         except UnicodeEncodeError:
             return Finding(
                 description="Hostname contains non-ASCII characters (possible homograph attack)",
-                score_contribution=30.0,
                 severity="high",
+                sign="foreign_letters",
             )
 
         # Punycode/IDN labels (xn--) are ASCII on the wire but render as
@@ -324,7 +320,7 @@ class URLLexicalAnalyzer(BaseAnalyzer):
                     "Hostname uses punycode/IDN encoding (xn--), "
                     "a possible homograph attack"
                 ),
-                score_contribution=30.0,
                 severity="high",
+                sign="foreign_letters",
             )
         return None

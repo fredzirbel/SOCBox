@@ -30,8 +30,8 @@ class Finding:
     """A single observation from an analyzer."""
 
     description: str
-    score_contribution: float
     severity: str  # "info", "low", "medium", "high", "critical"
+    sign: str = ""  # what it is in one word, see socbox.scoring.WEIGHTS
 
 
 @dataclass
@@ -40,8 +40,6 @@ class AnalyzerResult:
 
     analyzer_name: str
     status: AnalyzerStatus
-    score: float  # 0-100 scale for this analyzer's dimension
-    max_weight: float  # Max points this analyzer can contribute to overall score
     findings: list[Finding] = field(default_factory=list)
     error_message: str = ""
 
@@ -55,6 +53,7 @@ class FeedResult:
     details: str = ""
     raw_response: dict = field(default_factory=dict)
     display_order: int = 99
+    answered: bool = True  # False after an error. That is not the same as "no match"
 
 
 @dataclass
@@ -136,7 +135,7 @@ class PageFacts:
     identity_links: list[str] = field(default_factory=list)  # to sign-in and device code pages
     user_code: str = ""  # one-time code that stands on its own, as for a device sign-in
     blocked_as: str = ""  # a security provider's warning shown in place of the page
-    findings: list[Finding] = field(default_factory=list)  # for the report and the score
+    findings: list[Finding] = field(default_factory=list)  # for the report
     # What the checks of the page's address found, "" if nothing
     address_sign: str = ""
     new_domain: str = ""
@@ -175,7 +174,7 @@ class ScanReport:
     file_download: FileDownloadInfo | None = None
     screens: list[dict] = field(default_factory=list)  # filename, url and action of each picture
     threat_classifications: list[ThreatClassification] = field(default_factory=list)
-    score_breakdown: dict = field(default_factory=dict)
+    score_breakdown: dict = field(default_factory=dict)  # see socbox.scoring.add_up
     final_url: str = ""
     page_text: str = ""
     attack_type: str = ""  # type of the strongest evidence, see socbox.detectors

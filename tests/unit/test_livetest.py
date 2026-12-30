@@ -45,6 +45,49 @@ def test_summary_counts_and_names_no_link():
     assert ".test" not in text
 
 
+def test_calibration_counts_the_bands():
+    rows = [
+        {"kind": "phishing", "outcome": "caught", "score": "95.0"},
+        {"kind": "phishing", "outcome": "caught", "score": "89.9"},
+        {"kind": "phishing", "outcome": "missed", "score": "30.0"},
+        {"kind": "phishing", "outcome": "not checked", "score": "0.0"},
+        {"kind": "good", "outcome": "correct", "score": "5.0"},
+        {"kind": "good", "outcome": "not checked"},
+    ]
+    assert livetest.calibration(rows, 30, 70).splitlines()[2:] == [
+        "| 90 and more | 1 | 1 | 100% |",
+        "| 70 to 89 (Malicious) | 1 | 1 | 100% |",
+        "| In between (Uncertain) | 0 | 0 |  |",
+        "| Up to 30 (Nothing Found) | 2 | 1 | 50% |",
+    ]
+
+
+def test_a_row_says_how_the_score_came_about(monkeypatch):
+    report = {
+        "risk_category": "Malicious", "overall_score": 96.0, "confidence": 96.0,
+        "feed_results": [{"feed_name": "VirusTotal", "matched": False, "answered": True,
+                          "raw_response": {"malicious": 1, "suspicious": 1}}],
+        "score_breakdown": {"clues": [{"kind": "page"}, {"kind": "feeds"}]},
+    }
+
+    class _Reply:
+        def json(self):
+            return {"report": report}
+
+    monkeypatch.setattr(livetest.requests, "post", lambda *a, **k: _Reply())
+    row = livetest.scan("http://127.0.0.1", "https://a.test/")
+    assert (row["score"], row["confidence"], row["vt_engines"], row["clues"]) == (
+        "96.0", "96", "2", "page, feeds")
+    report["feed_results"][0]["answered"] = False
+    assert livetest.scan("http://127.0.0.1", "https://a.test/")["vt_engines"] == ""
+
+
+def test_good_list(tmp_path):
+    file = tmp_path / "good.txt"
+    file.write_text("# small sites\nhttps://a.test/\n\n  https://b.test/x \n", encoding="utf-8")
+    assert livetest.urls_in(str(file)) == ["https://a.test/", "https://b.test/x"]
+
+
 class _Refused:
     status_code = 400
 
@@ -55,6 +98,7 @@ def test_google_reports_a_bad_key(monkeypatch):
     result = GoogleSafeBrowsingFeed("bad").check("https://a.test/", "a.test", None)
     assert not result.matched
     assert result.details == "API returned status 400"
+    assert not result.answered
 
 
 def test_check_keys_never_prints_the_key(monkeypatch, capsys):
