@@ -57,6 +57,10 @@ from socbox.web.osint import generate_osint_links, lookup_link, site_domain
 # ---------------------------------------------------------------------------
 _WEB_DIR = Path(__file__).resolve().parent
 _PROJECT_ROOT = _WEB_DIR.parent.parent.parent
+if not (_PROJECT_ROOT / "pyproject.toml").exists():
+    # Installed as a package, as in the container. Scans saved next to the package
+    # would be lost with the next update.
+    _PROJECT_ROOT = Path.cwd()
 _SCREENSHOT_DIR = _PROJECT_ROOT / "screenshots"
 
 # ---------------------------------------------------------------------------

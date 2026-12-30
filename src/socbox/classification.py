@@ -93,6 +93,18 @@ _CAPTCHA_HOSTS = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha")
 # Instructions fill a lure page. In an article about lures they are one part of many.
 LURE_TEXT_LENGTH = 1200
 
+# "Verify you are human", real or fake
+HUMAN_CHECK = re.compile(
+    r"(?:verify|confirm|prove|check(?:ing)?|ensure)\W+(?:that\W+|if\W+)?you(?:'re|’re|\W+are)\W+"
+    r"(?:a\W+|not\W+a\W+)?(?:human|robot|real)"
+    r"|not a robot|human verification|complete (?:the|these|this) (?:\w+ )?verification"
+    r"|(?:complete|solve|pass|finish) (?:the|this|a|your) (?:re|h)?captcha"
+    # "Protected by reCAPTCHA" and "Verification steps" stand on honest pages too.
+    r"|(?:re|h)?captcha (?:verification|check|failed|required)"
+    r"|verification steps\b.{0,200}\bwin(?:dows)?(?: key)?\W{1,5}r\b",
+    re.IGNORECASE,
+)
+
 
 def _hits(haystack: str, needles: tuple[str, ...]) -> list[str]:
     """Return the needles present in *haystack* (already lowercased)."""

@@ -24,7 +24,7 @@ from socbox.brands import (
     without_own_name,
 )
 from socbox.browser import GATE_TEXT_LENGTH
-from socbox.classification import LURE_TEXT_LENGTH
+from socbox.classification import HUMAN_CHECK, LURE_TEXT_LENGTH
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding, PageFacts
 from socbox.visit import Screen, Visit
 
@@ -506,6 +506,8 @@ class PageContentAnalyzer(VisitAnalyzer):
             if visit.captcha == "solved":
                 return "The CAPTCHA was solved, but no other page came after it."
             return "A CAPTCHA hides the page."
+        if not has_field and len(facts.text) < GATE_TEXT_LENGTH and HUMAN_CHECK.search(facts.text):
+            return "The site only showed a human check, not the page behind it."
         if len(facts.text) < 20 and soup.find(["input", "img", "canvas", "video", "svg"]) is None:
             return "The page is empty."
         return ""

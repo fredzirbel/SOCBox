@@ -10,13 +10,14 @@ import dns.resolver
 import tldextract
 import whois
 
-from socbox import egress
+from socbox import egress, rdap
 from socbox.analyzers.base import BaseAnalyzer
 from socbox.dns_util import doh_answers, is_address
 from socbox.models import AnalyzerResult, AnalyzerStatus, Finding
 
 # The library opens its own connections. This makes them leave the same way as the scan.
 whois.NICClient.get_socket = staticmethod(egress.TunnelSocket)
+_WHOIS_TIMEOUT = 4  # seconds for each server. Many registries have switched theirs off.
 
 
 def _has_records(name: str, kind: str) -> bool:
@@ -90,7 +91,10 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
         try:
             if egress.through_vpn() and is_address(domain):
                 raise ValueError("the reverse lookup of an address would not take the VPN")
-            w = whois.whois(domain)
+            known = None if is_address(domain) else rdap.registration(domain)
+            if known is None:  # an old registry, mostly of a country
+                answer = whois.whois(domain, timeout=_WHOIS_TIMEOUT)
+                known = answer.creation_date, str(answer.registrar or "")
         except Exception:
             findings.append(
                 Finding(
@@ -102,7 +106,7 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
             return findings
 
         # Check domain age
-        creation_date = w.creation_date
+        creation_date, registrar = known
         if isinstance(creation_date, list):
             creation_date = creation_date[0]
 
@@ -132,11 +136,10 @@ class WhoisDNSAnalyzer(BaseAnalyzer):
                 pass
 
         # Check privacy protection (common in phishing domains)
-        registrar = str(w.registrar or "").lower()
-        if any(kw in registrar for kw in ["privacy", "proxy", "protect", "redacted"]):
+        if any(kw in registrar.lower() for kw in ["privacy", "proxy", "protect", "redacted"]):
             findings.append(
                 Finding(
-                    description=f"Domain uses privacy/proxy registration: {w.registrar}",
+                    description=f"Domain uses privacy/proxy registration: {registrar}",
                     score_contribution=5.0,
                     severity="info",
                 )

@@ -275,6 +275,8 @@ def scan_url(
     ]
 
     landing = pages[visit.landing] if pages else PageFacts()
+    if any(not page.problem for page in pages[visit.landing + 1:]):
+        landing.problem = ""  # the visit got past the check in front of the site
     landing.problem = landing.problem or visit.problem
     if file is not None and file.harmless and not pages:
         landing.problem = ""  # SOC Box saw all that there is: the file

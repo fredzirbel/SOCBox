@@ -108,7 +108,7 @@ egress:
   upstream_proxy: "socks5h://127.0.0.1:1080"   # or socks5h://user:pass@host:1080, http://host:8080
 ```
 
-- The browser, all requests to the site, the certificate check, WHOIS and the DNS lookups of the
+- The browser, all requests to the site, the certificate check, the domain age lookups (RDAP, WHOIS) and the DNS lookups of the
   scanned names then take the VPN. The names are looked up over HTTPS at 1.1.1.1 or 8.8.8.8,
   so the VPN has to let these two through. An HTTP proxy must allow CONNECT to ports 80, 443 and 43
 - **It fails closed**: if the proxy is down, the scan says so and nothing goes out
@@ -124,7 +124,7 @@ egress:
 | Analyzer | Weight | What It Checks |
 |----------|--------|----------------|
 | **URL Lexical Analysis** | 20 | Domain age indicators, typosquatting (Levenshtein distance), suspicious TLDs, URL shorteners, excessive subdomains, IP-based URLs, homoglyph characters |
-| **WHOIS/DNS Inspection** | 15 | Domain registration age, registrar privacy/proxy use, whether the domain resolves (NXDOMAIN), missing MX (email) records |
+| **WHOIS/DNS Inspection** | 15 | Domain registration age (from the registry over RDAP, or WHOIS where a country has no RDAP server), registrar privacy/proxy use, whether the domain resolves (NXDOMAIN), missing MX (email) records |
 | **HTTP Response Analysis** | 15 | All steps from the link to the landing page, also those made by scripts: redirect chains, missing security headers (CSP, X-Frame-Options), suspicious status codes, cross-domain redirects |
 | **Page Content Analysis** | 15 | Every screen of the visit as a browser shows it, frames included: login form detection, brand impersonation keywords, hidden form fields, credential harvesting patterns |
 | **Download Analysis** | 15 | Checks files that start by themselves or after a click: flags suspicious file extensions, computes SHA-1 and SHA-256, queries VirusTotal for file reputation |

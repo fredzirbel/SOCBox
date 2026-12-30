@@ -90,3 +90,19 @@ def test_an_analyzer_that_fails_does_not_stop_the_scan(monkeypatch) -> None:
     whois = next(r for r in report.analyzer_results if r.analyzer_name == _Whois.name)
     assert whois.status is AnalyzerStatus.ERROR
     assert report.risk_category is RiskCategory.UNCERTAIN
+
+
+def test_a_human_check_alone_is_no_all_clear(monkeypatch) -> None:
+    gate = Screen("", PASTED, "Check", "<title>Check</title><p>Verify you are human</p>")
+    page = Screen('Clicked "Verify"', PASTED, "Bakery", "<title>Bakery</title><p>" + "Bread. " * 9)
+
+    def verdict(*screens: Screen) -> RiskCategory:
+        monkeypatch.setattr(scanner, "ADDRESS_ANALYZERS", [_Feeds])
+        monkeypatch.setattr(scanner, "_get_browser", lambda **kwargs: (None, None))
+        monkeypatch.setattr(scanner, "open_link", lambda url, *args, **kwargs: Visit(
+            url, list(screens), hops=[Request("GET", PASTED, "document")],
+        ))
+        return scanner.scan_url(PASTED, load_config()).risk_category
+
+    assert verdict(gate) is RiskCategory.COULD_NOT_CHECK
+    assert verdict(gate, page) is RiskCategory.NOTHING_FOUND

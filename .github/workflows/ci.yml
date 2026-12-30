@@ -56,6 +56,9 @@ jobs:
           docker compose exec -T socbox google-chrome --version
           curl -sf http://127.0.0.1:6080/vnc.html > /dev/null
 
+      - name: Scans outlive the container
+        run: test -s screenshots/socbox.db && ls screenshots/*.png
+
       - name: Logs
         if: failure()
         run: docker compose logs --tail 100
