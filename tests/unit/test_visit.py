@@ -165,6 +165,15 @@ def test_the_clipboard_and_other_apps_are_recorded(site, config, chrome) -> None
     assert visit.external_apps == ["search-ms:query=x"]
 
 
+def test_the_login_of_a_comment_box_is_not_the_page(site, config, chrome, monkeypatch) -> None:
+    address, _ = site
+    host = address.split("//")[1].split(":")[0]
+    monkeypatch.setattr("socbox.visit._COMMENT_HOSTS", (f".{host}",))
+    visit = open_link(address + "/frame", config, chrome)
+    visit.clean_up()
+    assert 'type="email"' not in visit.screens[0].html
+
+
 def test_a_sign_in_inside_a_frame_is_part_of_the_page(site, config, chrome) -> None:
     address, asked = site
     visit = open_link(address + "/frame", config, chrome)

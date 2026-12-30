@@ -72,6 +72,7 @@ _MAX_REQUESTS = 1000
 _MAX_TEXTS = 20
 _MAX_TEXT = 10_000
 _MAX_BODY = 2000
+_COMMENT_HOSTS = (".disqus.com",)  # nobody else can publish pages there
 _MAX_FRAMES = 10
 _MAX_PATH = 30
 
@@ -891,6 +892,7 @@ class _Visitor:
         """Return the page and its visible frames, without what others put into it.
 
         A PayPal button or a CAPTCHA doesn't make a page look like PayPal or Google.
+        A comment box has its own login, which isn't the login of the page.
         """
         frames = [self.page.main_frame]
         self.frame_missing = False
@@ -898,7 +900,7 @@ class _Visitor:
             if len(frames) > _MAX_FRAMES:
                 break
             host = urlparse(readable_url(frame.url)).hostname or ""
-            if owned_by_brand(host, self.config) or any(
+            if f".{host}".endswith(_COMMENT_HOSTS) or owned_by_brand(host, self.config) or any(
                 part in frame.url for parts in CAPTCHA_SIGNATURES.values() for part in parts
             ):
                 continue
