@@ -110,7 +110,7 @@ def feed_weight(feed: FeedResult) -> float:
     if feed.feed_name == "URLhaus":
         return _LISTED if answer.get("match") == "url" else _HOST_LISTED
     if feed.feed_name == "AbuseIPDB":
-        return 0.0 if answer.get("shared") else _BAD_IP
+        return _BAD_IP
     return 0.0
 
 

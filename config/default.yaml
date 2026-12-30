@@ -221,7 +221,7 @@ brands_worldwide: [google, amazon, ebay, yahoo, dhl, booking, airbnb, americanex
 # Other domains that belong to these brands. A real Microsoft sign-in page on
 # microsoftonline.com must not count as a fake one.
 brand_domains:
-  google: [youtube.com, gmail.com, blogger.com, android.com, withgoogle.com, goo.gle]
+  google: [youtube.com, gmail.com, blogger.com, android.com, withgoogle.com, goo.gle, blog.google, about.google, safety.google, ai.google]
   microsoft: [microsoftonline.com, live.com, office.com, outlook.com, azure.com, msn.com, bing.com, skype.com, xbox.com, windows.com, visualstudio.com, sharepoint.com, office365.com, github.com, linkedin.com, microsoftonline.us, microsoftonline.cn, microsoft365.com, cloud.microsoft, windowsazure.com, b2clogin.com, ciamlogin.com, mcas.ms, dynamics.com, powerapps.com, office365.us, sharepoint.us]
   apple: [icloud.com, apple.com.cn, icloud.com.cn]
   adobe: [adobelogin.com, acrobat.com, behance.net]

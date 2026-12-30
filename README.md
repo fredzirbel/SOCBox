@@ -198,8 +198,8 @@ check, at most 85%: it gets lower if a click did nothing, the age of the domain 
 threat feed didn't answer, and is at most 65% without any threat feed. The other verdicts have no confidence (0 in the API).
 
 **These percentages are estimates, not measured probabilities.** 95% doesn't mean that 95 of 100 such
-pages are attacks. The weights come from the practice pages and two small live tests, and the good sites
-in those were all big companies. The [live test](#live-test) prints how well the score fits.
+pages are attacks. The weights come from the practice pages and three small live tests. In the last one,
+all 26 pages with 70 points or more were phishing, and the highest of 80 good sites had 53. The [live test](#live-test) prints how well the score fits.
 
 ### Known limits
 
@@ -485,8 +485,8 @@ pytest
 
 ### Practice pages
 
-`tests/practice` holds 83 harmless pages: 55 that copy known phishing, AiTM, malware and scam
-tricks, and 28 normal pages that look a bit like them. The score card scans all of them offline,
+`tests/practice` holds 86 harmless pages: 57 that copy known phishing, AiTM, malware and scam
+tricks, and 29 normal pages that look a bit like them. The score card scans all of them offline,
 without threat feeds, and counts what SOC Box says:
 
 ```bash
@@ -496,11 +496,11 @@ python -m tests.practice.run a m05      # only the AiTM pages and m05
 
 | Practice pages | Total | Malicious | Needs a look | No warning | Right type |
 |---|---|---|---|---|---|
-| Phishing | 26 | 18 | 8 | 0 | 26 |
+| Phishing | 28 | 18 | 10 | 0 | 28 |
 | AiTM | 7 | 7 | 0 | 0 | 7 |
 | Malware | 18 | 15 | 3 | 0 | 17 |
 | Scams | 4 | 0 | 4 | 0 | 3 |
-| Normal pages | 28 | 0 | 0 | 28 |  |
+| Normal pages | 29 | 0 | 0 | 29 |  |
 
 Attacks score 50 to 96, normal pages 0 to 28.
 

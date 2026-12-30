@@ -94,6 +94,10 @@ _TAKEN_DOWN = re.compile(
 _CARD_FIELD = re.compile(
     r"cc-?num|card[ _-]?(?:num|no\b)|credit[ _-]?card|\bcvv\b|\bcvc\b", re.IGNORECASE,
 )
+_NATIONAL_ID = re.compile(
+    r"\b(?:cpf|ssn|curp|dni|pesel|aadhaar)\b|social[ _-]?security|national[ _-]?id\b",
+    re.IGNORECASE,
+)
 _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}")
 # An address in a script that lets a page write straight into somebody's chat
 _CHAT_BOT = re.compile(
@@ -219,6 +223,10 @@ class PageContentAnalyzer(VisitAnalyzer):
             " ".join(str(i.get(a) or "") for a in ("name", "id", "autocomplete", "placeholder"))
         ) for i in soup.find_all("input"))
         facts.free_host = on_free_host(hostname, config)
+        self._read_form(soup, facts)
+        title = soup.title.get_text(" ", strip=True)[:300].lower() if soup.title else ""
+        own_name = tldextract.extract(hostname).domain
+        facts.names_itself = len(own_name) >= 5 and own_name in title.replace(" ", "")
         facts.form_target = self._foreign_form_target(soup, hostname, password_only=True)
         if not owned_by_brand(hostname, config):
             self._read_sign_in(soup, facts, config)
@@ -282,7 +290,24 @@ class PageContentAnalyzer(VisitAnalyzer):
             soup.find("img") is not None or bool(soup.find(style=re.compile(r"url\(")))
             or any("url(" in style.get_text() for style in soup.find_all("style"))
         )
-        # A contact form may well write to a chat. A page that is only a login has no such excuse.
+
+    @staticmethod
+    def _read_form(soup: BeautifulSoup, facts: PageFacts) -> None:
+        """Note if the visitor has to give an ID number, and if a chat gets what they type."""
+        fields = [
+            i for i in soup.find_all("input", limit=_MAX_FIELDS)
+            if (i.get("type") or "text").strip().lower() in ("text", "tel", "number", "email")
+        ]
+        if not fields and not facts.asks_password:
+            return
+        words = " ".join([
+            *(str(i.get(a) or "")[:200] for i in fields
+              for a in ("name", "id", "placeholder", "aria-label")),
+            *field_labels(soup).values(),
+            facts.text if len(facts.text) < _SIGN_IN_TEXT_LENGTH else "",
+        ])
+        facts.asks_national_id = bool(fields) and _NATIONAL_ID.search(words) is not None
+        # A contact form may well write to a chat. A page that only collects data may not.
         if soup.find("textarea") is None and len(outermost(soup, "form")) < 2:
             bot = _CHAT_BOT.search("\n".join(facts.scripts))
             facts.chat_bot = next(filter(None, bot.groups()), "") if bot else ""

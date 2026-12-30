@@ -85,14 +85,14 @@ class AbuseIPDBFeed(BaseFeed):
             if confidence >= 50:
                 return FeedResult(
                     feed_name=self.name,
-                    matched=True,
+                    matched=not shared,
                     details=(
                         f"Abuse confidence: {confidence}%, "
                         f"{total_reports} reports, "
                         f"ISP: {isp}, Country: {country}"
                         + (". Many sites share this address, so it doesn't count" if shared else "")
                     ),
-                    raw_response={**data, "shared": shared},
+                    raw_response=data,
                 )
 
             if confidence > 0:

@@ -184,5 +184,5 @@ def test_a_used_up_quota_is_no_answer(monkeypatch) -> None:
 def test_abuseipdb_doesnt_count_for_shared_addresses(monkeypatch, about, counts) -> None:
     _answer(monkeypatch, abuseipdb, {"abuseConfidenceScore": 100, **about})
     result = AbuseIPDBFeed("key").check("https://a.test/", "a.test", "192.0.2.1")
-    assert result.matched
+    assert result.matched is counts
     assert bool(feed_weight(result)) is counts

@@ -300,7 +300,7 @@ def _hint(
 
     *victim* is the address that was hidden in the link and that the page shows.
     """
-    if page.brand and page.asks_password:
+    if page.brand and page.asks_password and not _writes_about_brand(page, receiver):
         return (
             f"The page names {page.brand} and asks for a password, "
             f"but {page.host} isn't a known {page.brand} address."
@@ -335,7 +335,24 @@ def _hint(
         return "The page asks for a password in a normal text field."
     if _MAIL_LOGIN.search(page.text) and _FILE_LURE.search(page.text):
         return "The page wants a sign-in with the visitor's mailbox to open a document."
+    if page.chat_bot:
+        return (
+            f"The page collects what the visitor types, and its script sends messages to a chat "
+            f"({page.chat_bot}). Fake bank and prize pages work like that."
+        )
+    if page.asks_national_id and (page.new_domain or page.free_host):
+        return "The page asks for a national ID number, and " + (
+            page.new_domain or f"anybody can publish a page on {page.host}"
+        ) + "."
     return _hint_without_brand(page, receiver, victim) if page.asks_password else ""
+
+
+def _writes_about_brand(page: PageFacts, receiver: str) -> bool:
+    """Is this a website of its own, such as a news site, with an article about the brand?"""
+    return page.names_itself and len(page.text) > _STEP_TEXT_LENGTH and not (
+        page.own_sign_in or page.brand_address or page.address_sign or page.new_domain
+        or page.free_host or receiver or page.form_target
+    )
 
 
 def _hint_without_brand(page: PageFacts, receiver: str, victim: str) -> str:

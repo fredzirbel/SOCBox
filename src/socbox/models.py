@@ -120,6 +120,8 @@ class PageFacts:
     brand_leads_title: bool = False  # the title starts with that brand, as on its own site
     asks_password: bool = False
     asks_card: bool = False  # a field for the number of a payment card
+    asks_national_id: bool = False  # such as a social security number or a Brazilian CPF
+    names_itself: bool = False  # the title holds the name of the domain
     disguised_password: str = ""  # label of a normal text field that asks for a password
     free_host: bool = False  # anybody can publish on this host within minutes
     form_target: str = ""  # other domain that a password form sends to
@@ -131,7 +133,7 @@ class PageFacts:
     organization: str = ""  # name in the title or logo that the address doesn't contain
     prefilled: str = ""  # email address that the page filled in by itself
     only_picture: bool = False  # it asks for a password, but nothing on it is text
-    chat_bot: str = ""  # chat service that a sign-in page's script sends to
+    chat_bot: str = ""  # chat service that the script of a page with a form sends to
     identity_links: list[str] = field(default_factory=list)  # to sign-in and device code pages
     user_code: str = ""  # one-time code that stands on its own, as for a device sign-in
     blocked_as: str = ""  # a security provider's warning shown in place of the page
