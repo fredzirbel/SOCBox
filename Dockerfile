@@ -59,14 +59,29 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY src/ ./src/
 COPY config/default.yaml ./config/default.yaml
-RUN pip install --no-cache-dir . \
+# Not in root's home folder: SOC Box runs as a normal user
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+RUN pip install --no-cache-dir -e . \
     && playwright install --with-deps chromium
 
 # ── Copy remaining project files ─────────────────────────────────────────────
 COPY . .
 
-# ── Screenshot output directory ──────────────────────────────────────────────
-RUN mkdir -p /app/screenshots
+# ── A normal user ────────────────────────────────────────────────────────────
+# The entrypoint starts as root, hands the data folders to this user, and runs
+# everything else as it. SOC Box's commands do the same with docker/as-user.
+# Strip any CR before chmod: a Windows checkout (git autocrlf) can give the
+# scripts CRLF endings, which make bash fail with "set: pipefail: invalid option
+# name". This keeps the image buildable regardless of the host's git config.
+ENV PATH=/opt/socbox/bin:$PATH
+RUN useradd --uid 1000 --create-home socbox \
+    && install -d -o socbox -g socbox screenshots livetest-results /run/socbox \
+    && install -d -m 1777 /tmp/.X11-unix \
+    && sed -i 's/\r$//' entrypoint.sh docker/as-user \
+    && chmod -R a+rX /app \
+    && install -D docker/as-user /opt/socbox/bin/as-user \
+    && for name in socbox socbox-web socbox-feeds socbox-livetest; do \
+        ln -s as-user "/opt/socbox/bin/$name"; done
 
 # ── Expose the web UI + noVNC ports ──────────────────────────────────────────
 EXPOSE 8000
@@ -75,8 +90,4 @@ EXPOSE 6080
 # ── Entrypoint: fixed Xvfb display + x11vnc + noVNC, then the app ────────────
 # Replaces the old `xvfb-run --auto-servernum` so the display number is fixed
 # and x11vnc can attach deterministically for the live CAPTCHA-solve takeover.
-# Strip any CR before chmod: a Windows checkout (git autocrlf) can give the
-# script CRLF endings, which make bash fail with "set: pipefail: invalid option
-# name". This keeps the image buildable regardless of the host's git config.
-RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh
 CMD ["bash", "/app/entrypoint.sh"]

@@ -28,6 +28,8 @@ _OLD_SCORING_KEYS = ("weights", "blend", "feed_weights")
 
 # Search for config in common locations
 _POSSIBLE_CONFIG_PATHS = [
+    # Docker: a copy that entrypoint.sh makes if only root may read the folder below
+    Path("/run/socbox/config/default.yaml"),
     Path("/app/config/default.yaml"),  # Docker container path
     Path(__file__).resolve().parent.parent.parent / "config" / "default.yaml",  # Source repo path
     Path.cwd() / "config" / "default.yaml",  # Current working directory
