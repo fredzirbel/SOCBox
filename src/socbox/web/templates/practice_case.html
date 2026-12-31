@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% from "_verdict.html" import level %}
+
+{% block title %}SOC Box - {{ case.title }}{% endblock %}
+{% block scripts %}<script src="/static/practice.js?v={{ static_v }}" defer></script>{% endblock %}
+
+{# Whatever gives the answer away has the class "answer" and is hidden until the learner has chosen. #}
+{% block content %}
+{% set r = report %}
+{% set alert = case.alert %}
+{% set best = case.actions | selectattr("best", "defined") | first %}
+<p class="note above">Practice case {{ number }} of {{ total }}, made up</p>
+<h1>{{ case.title }}</h1>
+
+<section class="card" aria-labelledby="alert-title">
+    <div class="head"><h2 id="alert-title">The alert</h2></div>
+    <dl class="facts">
+        <dt>Alert:</dt><dd>{{ alert.name }}</dd>
+        <dt>Time:</dt><dd>{{ alert.time }}</dd>
+        {% for key, label in (("user", "User"), ("sender", "Sender"), ("subject", "Subject")) if alert[key] %}
+        <dt>{{ label }}:</dt><dd>{{ alert[key] }}</dd>
+        {% endfor %}
+        <dt>What happened:</dt><dd>{{ alert.story }}</dd>
+        <dt>Link:</dt><dd class="mono">{{ r.url | defang }}</dd>
+        {% if r.path %}
+        <dt>Leads to:</dt>
+        <dd><ol class="hops">
+            {% for page in r.path %}
+            <li><span class="mono">{{ loop.index }}. {{ page.url | defang }}</span><small>{{ page.how }}</small></li>
+            {% endfor %}
+        </ol></dd>
+        {% endif %}
+    </dl>
+</section>
+
+<section class="card" id="screens">
+    <div class="head"><h2>What the page looks like</h2></div>
+    <div class="shots">
+        {% for s in r.screens %}
+        <div>
+            <p class="shot-label">{{ s.action or "Opened the link" }}</p>
+            <button type="button" class="shot"><img src="/static/practice/{{ s.filename | replace('.webp', '-plain.webp') }}" alt="Screenshot {{ loop.index }}"></button>
+        </div>
+        {% endfor %}
+    </div>
+</section>
+
+<form id="case" data-case="{{ case.id }}" autocomplete="off">
+    <section class="card">
+        <div class="head"><h2>The clues</h2></div>
+        <p class="note">If you like, mark each clue first. Proof settles the question alone. A hint makes one answer more likely. The rest says nothing either way.</p>
+        <ul>
+            {% for clue in case.clues %}
+            {% set name = "clue-" ~ loop.index %}
+            <li class="clue">
+                <fieldset>
+                    <legend><b>{{ clue.from }}:</b> {{ clue.text }}</legend>
+                    <div class="seg">
+                        {% for value, label in marks.items() %}
+                        <label><input type="radio" name="{{ name }}" value="{{ value }}">{{ label }}</label>
+                        {% endfor %}
+                    </div>
+                </fieldset>
+                <div class="answer" data-mark="{{ clue.mark }}" hidden><b>{{ marks[clue.mark] }}.</b> {{ clue.why }}</div>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+
+    <section class="card">
+        <fieldset class="pick">
+            <legend>What is it?</legend>
+            <div class="seg">
+                {% for verdict in verdicts %}
+                <label><input type="radio" name="verdict" value="{{ verdict }}" required>{{ verdict }}</label>
+                {% endfor %}
+            </div>
+        </fieldset>
+        <fieldset class="pick">
+            <legend>What do you do first?</legend>
+            {% for action in case.actions %}
+            <label><input type="radio" name="action" value="{{ action.text }}" required>{{ action.text }}</label>
+            <p class="note answer" hidden>{% if action.best %}<b>Best first step.</b> {% endif %}{{ action.why }}</p>
+            {% endfor %}
+        </fieldset>
+        <div class="actions"><button class="pill" id="compare">Compare with SOC Box</button></div>
+    </section>
+</form>
+
+<section class="card answer" id="result" hidden>
+    <div class="head"><h2 id="result-title" tabindex="-1">The answer: {{ case.verdict }}</h2></div>
+    <dl class="facts">
+        <dt>You:</dt><dd><b id="your-verdict"></b><br><span id="your-action"></span></dd>
+        <dt>Best answer:</dt><dd><b>{{ case.verdict }}</b><br>{{ best.text }}</dd>
+        <dt>SOC Box:</dt><dd><b class="{{ level(r) }}">{{ r.risk_category.value }}</b>, score {{ "%.0f" | format(r.overall_score) }} of 100<br>{{ case.socbox.text }}</dd>
+    </dl>
+    <h3>Why</h3>
+    <p>{{ case.explanation }}</p>
+    <h3>Why this step comes first</h3>
+    <p>{{ best.why }}</p>
+    <p class="note" id="marks"></p>
+    <div class="actions">
+        <a class="pill" href="/practice/{{ case.id }}/report">Open SOC Box's full report</a>
+        <button type="button" class="pill quiet" id="again">Try again</button>
+    </div>
+</section>
+<p class="sr-only" id="said" role="status"></p>
+
+<nav class="actions" aria-label="Cases">
+    {% if before %}<a class="pill quiet" href="/practice/{{ before }}">Previous case</a>{% endif %}
+    <a class="pill quiet" href="/practice">All cases</a>
+    {% if after %}<a class="pill quiet" href="/practice/{{ after }}">Next case</a>{% endif %}
+</nav>
+{% endblock %}

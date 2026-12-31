@@ -2,7 +2,8 @@
 {% from "_verdict.html" import level %}
 
 {% block title %}SOC Box - {{ "Scanning" if streaming else "Report" }}{% endblock %}
-{% block scripts %}<script src="/static/{{ 'live' if streaming else 'report' }}.js?v={{ static_v }}" defer></script>{% endblock %}
+{# *practice* is set for a case of the Practice page: made-up, and without a stored scan. #}
+{% block scripts %}{% if not practice %}<script src="/static/{{ 'live' if streaming else 'report' }}.js?v={{ static_v }}" defer></script>{% endif %}{% endblock %}
 
 {# Two buttons for an address: as it is, and so that nobody can click it. #}
 {% macro copies(url, name) %}
@@ -28,6 +29,7 @@
 {% set r = report %}
 
 <!-- 1. The answer -->
+{% if practice %}<p class="note above">Example report of a made-up practice case</p>{% endif %}
 <h1 class="{{ level(r) }}">{{ r.risk_category.value }}{% if r.confidence %} - {{ "%.0f" | format(r.confidence) }}% confidence{% endif %}</h1>
 <p class="lead">{{ headline }}</p>
 {% if why or listed_by %}
@@ -38,7 +40,8 @@
 {% endif %}
 <div class="actions">
     <button type="button" class="pill" data-copy-from="escalation-text">Copy escalation</button>
-    <a href="/" class="pill quiet">New scan</a>
+    {% if practice %}<a href="/practice/{{ practice.id }}" class="pill quiet">Open the case</a>
+    {% else %}<a href="/" class="pill quiet">New scan</a>{% endif %}
     {% if bulk_id %}<a href="/bulk?id={{ bulk_id }}" class="pill quiet">Back to bulk scan</a>{% endif %}
 </div>
 
@@ -79,7 +82,7 @@
         <div>
             <p class="shot-label">{{ s.action or "Opened the link" }}</p>
             <p class="mono note">{{ s.url | defang }}</p>
-            <button type="button" class="shot"><img src="/screenshots/{{ s.filename | urlencode }}" alt="Screenshot {{ loop.index }}"></button>
+            <button type="button" class="shot"><img src="{{ '/static/practice/' if practice else '/screenshots/' }}{{ s.filename | urlencode }}" alt="Screenshot {{ loop.index }}"></button>
         </div>
         {% endfor %}
     </div>
@@ -123,7 +126,7 @@
         <li>
             <b>{{ kind_names.get(i.kind, i.kind) }}</b>
             <span><code>{{ i | defang_indicator }}</code> <span class="note">{{ i.note }}</span></span>
-            {% if lookup %}<a href="{{ lookup }}" target="_blank" rel="noopener noreferrer">VirusTotal<span class="sr-only"> page of indicator {{ loop.index }}</span></a>{% endif %}
+            {% if lookup and not practice %}<a href="{{ lookup }}" target="_blank" rel="noopener noreferrer">VirusTotal<span class="sr-only"> page of indicator {{ loop.index }}</span></a>{% endif %}
             <button type="button" class="copy" data-copy="{{ i.value }}" aria-label="Copy indicator {{ loop.index }}">Copy</button>
         </li>
         {% endfor %}
@@ -134,12 +137,14 @@
 <!-- 4. Hunting -->
 <section class="card">
     <div class="head"><h2>KQL Queries</h2></div>
+    {% if not practice %}
     <form id="kql-form" class="line" autocomplete="off">
         <label for="kql-user">Affected user</label>
         <input type="text" class="field small said" id="kql-user" value="{{ alert.get('user') or '' }}" placeholder="Empty: everybody who clicked" maxlength="320" spellcheck="false">
         <button class="copy">Fill in</button>
         <span class="note" id="kql-status" role="status"></span>
     </form>
+    {% endif %}
     <p class="note">They search the last 7 days for what the scan found.</p>
     {% for q in queries %}
     <details>
@@ -159,6 +164,7 @@
         <h2>Escalation</h2>
         <button type="button" class="copy" data-copy-from="escalation-text">Copy</button>
     </div>
+    {% if not practice %}
     <form class="asks" id="asks" autocomplete="off">
         {% for q in questions %}{{ choice(q.name, q.text, q.options, answers[q.name]) }}{% endfor %}
         <fieldset>
@@ -191,10 +197,11 @@
             </div>
         </div>
     </div>
+    {% endif %}
     <p class="prio" role="status"><b><span id="priority">{{ priority }} Priority</span></b><span id="priority-reason">{{ priority_reason }}</span></p>
     <p class="note" id="escalation-status" role="status"></p>
     <p class="line new" id="edited" hidden><span>You changed the text by hand, so your new answers are not in it.</span><button type="button" class="copy" id="write-again">Write again</button></p>
-    <textarea id="escalation-text" class="write-up" aria-label="Escalation" rows="24" autocomplete="off" spellcheck="false">{{ escalation }}</textarea>
+    <textarea id="escalation-text" class="write-up" aria-label="Escalation" rows="24" autocomplete="off" spellcheck="false"{% if practice %} readonly{% endif %}>{{ escalation }}</textarea>
 </section>
 
 <!-- Everything else, for who wants to look closer -->
@@ -271,7 +278,7 @@
             {% endfor %}
         </ul>
         {% endif %}
-        <p class="note">Scan {{ scan_id }}{% if ip %}, resolved IP {{ ip }}{% endif %}</p>
+        <p class="note">{{ "Case" if practice else "Scan" }} {{ scan_id }}{% if ip %}, resolved IP {{ ip }}{% endif %}</p>
     </details>
 </section>
 {% endif %}

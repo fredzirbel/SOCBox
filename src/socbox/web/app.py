@@ -41,7 +41,7 @@ from socbox.models import RiskCategory, ScanReport
 from socbox.netguard import target_block_reason
 from socbox.scanner import scan_url, shutdown_browser
 from socbox.visit import way_from
-from socbox.web import writeup
+from socbox.web import practice, writeup
 from socbox.web.auth import (
     SameOriginMiddleware,
     SecurityHeadersMiddleware,
@@ -1706,6 +1706,10 @@ async def api_kql_generate(request: Request) -> JSONResponse:
     if not text:
         return JSONResponse({"error": "No indicators provided"}, status_code=400)
     return JSONResponse(generate_from_text(text))
+
+
+# The Practice page and its cases
+app.include_router(practice.router)
 
 
 # ---------------------------------------------------------------------------
