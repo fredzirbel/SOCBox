@@ -5,10 +5,11 @@
 
 {% block content %}
 <h1>KQL Generator</h1>
-<p class="lead">Paste IP addresses, domains, links, file hashes or email addresses, also mixed and defanged. SOC Box writes the queries for Defender XDR and Sentinel.</p>
+<p class="lead">Paste IP addresses, domains, links, file hashes or email addresses, also mixed and defanged, or a whole alert. SOC Box writes the queries for Defender XDR and Sentinel.</p>
 <form id="kql-form" class="stack" autocomplete="off">
-    <textarea name="text" class="field" aria-label="Indicators" spellcheck="false" placeholder="198.51.100[.]7, evil-login[.]example, sender@example.net"></textarea>
-    <div class="line"><button class="pill">Generate</button><span id="kql-status" class="note" role="status"></span></div>
+    <textarea name="text" class="field" aria-label="Indicators" spellcheck="false" placeholder="198.51.100[.]7, login.example[.]com, sender@example.net"></textarea>
+    <div class="line"><button class="pill">Generate</button><button type="button" class="copy" id="example" data-text="198.51.100[.]7:443, hxxps[://]docs.google[.]com/forms/d/made-up-example/viewform, login.example[.]com, billing@example.net, 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef">Try an example</button><span id="kql-status" class="note" role="status"></span></div>
+    <p class="note">invoice.zip counts as a file name. Write evil[.]zip if it is a domain.</p>
 </form>
 <div id="results"></div>
 {% endblock %}

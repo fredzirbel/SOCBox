@@ -143,12 +143,15 @@
     <p class="note">They search the last 7 days for what the scan found.</p>
     {% for q in queries %}
     <details>
-        <summary>{{ q.name }} <em>- {{ q.platform }}</em></summary>
+        <summary>{{ q.name }} <em id="kql-at-{{ loop.index0 }}">- {{ q.platform }}</em></summary>
         <div class="head">
             <p class="note">{{ q.description }}</p>
             <button type="button" class="copy" data-copy-from="kql-{{ loop.index0 }}" aria-label="Copy the query: {{ q.name }}">Copy</button>
         </div>
-        <pre id="kql-{{ loop.index0 }}" tabindex="0">{{ q.query }}</pre>
+        <pre class="kql" id="kql-{{ loop.index0 }}" tabindex="0">{{ q.query }}</pre>
+        <p class="note"><b>What a hit means:</b> {{ q.meaning }}</p>
+        <p class="note"><b>Now change it:</b> {{ q.task }}</p>
+        <details class="answer"><summary>Show the answer</summary><pre class="kql" tabindex="0">{{ q.answer }}</pre></details>
     </details>
     {% endfor %}
 </section>

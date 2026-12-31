@@ -5,10 +5,10 @@
 
 {% block content %}
 <h1>IP Enrichment</h1>
-<p class="lead">Paste IP addresses, or a whole alert that holds some. SOC Box asks VirusTotal, AbuseIPDB, IPinfo and MaxMind about them.</p>
+<p class="lead">Paste IP addresses, or a whole alert that holds some. SOC Box asks VirusTotal, AbuseIPDB and IPinfo about them.</p>
 <form id="ip-form" class="stack" autocomplete="off">
     <textarea name="text" class="field" aria-label="IP addresses or alert" spellcheck="false" placeholder="198.51.100[.]7, 8.8.8.8"></textarea>
-    <div class="line"><button class="pill">Enrich</button><span id="ip-status" class="note" role="status"></span></div>
+    <div class="line"><button class="pill">Enrich</button><button type="button" class="copy" id="example" data-text="8.8.8.8, 1.1.1.1">Try an example</button><span id="ip-status" class="note" role="status"></span></div>
 </form>
 <div id="results"></div>
 {% endblock %}

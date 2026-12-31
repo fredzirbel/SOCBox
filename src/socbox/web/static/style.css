@@ -203,6 +203,11 @@ td .copy { display: inline-block; }
 .sources div div { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
 .sources div div span { color: var(--soft); }
 .sources div div b { font-weight: 400; text-align: right; overflow-wrap: anywhere; }
+.kql { white-space: pre-wrap; overflow-wrap: anywhere; }
+.kql ~ .note { max-width: 62em; margin-top: 10px; }
+.kql ~ .note b { color: var(--ink); font-weight: 600; }
+.answer { border: 0; }
+.answer summary { padding: 8px 0; font-size: 14px; color: var(--blue); }
 
 /* --- Enlarged screenshot --- */
 dialog { max-width: 94vw; max-height: 94vh; padding: 0; border: 0; border-radius: 12px; background: var(--card); cursor: zoom-out; opacity: 0; transition: opacity .25s, display .25s allow-discrete, overlay .25s allow-discrete; }
