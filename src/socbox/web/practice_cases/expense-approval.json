@@ -1,0 +1,191 @@
+{
+ "scan_id": "expense-approval",
+ "domain": "",
+ "ip": "",
+ "disposition": null,
+ "answers": {},
+ "alert": {},
+ "route": "",
+ "report": {
+  "url": "https://login.contoso-expenses.example/common/oauth2/v2.0/authorize?client_id=4765445b-32c6-49b0-83e6-1d93765276ca",
+  "overall_score": 96.0,
+  "risk_category": "Malicious",
+  "confidence": 96.0,
+  "analyzer_results": [
+   {
+    "analyzer_name": "URL Lexical Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Excessively long URL (114 characters)",
+      "severity": "low",
+      "sign": "long_url"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "WHOIS/DNS Inspection",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Domain registered very recently (12 days ago)",
+      "severity": "high",
+      "sign": "new_domain"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "SSL/TLS Certificate",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Threat Feed Integration",
+    "status": "SKIPPED",
+    "findings": [],
+    "error_message": "No threat feeds configured (add API keys to config)"
+   },
+   {
+    "analyzer_name": "HTTP Response Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Page Content Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Page contains a login/credential entry form",
+      "severity": "low",
+      "sign": "login_form"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Link Discovery Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Typed an email address and pressed \"Next\": leads to a sign-in form: https://login.contoso-expenses.example/common/login",
+      "severity": "low",
+      "sign": "next_sign_in"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Download Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "The site did not deliver a file",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   }
+  ],
+  "feed_results": [],
+  "redirect_chain": [],
+  "recommendation": "login.contoso-expenses.example passes on Microsoft's real sign-in page. Who signs in there loses the password and the session, even with MFA (AiTM).",
+  "timestamp": "2026-12-31T21:50:59.400814+00:00",
+  "screenshot_path": "",
+  "osint_links": [],
+  "resolved_ip": "",
+  "discovered_links": [],
+  "file_download": null,
+  "screens": [
+   {
+    "filename": "expense-approval-1.webp",
+    "url": "https://login.contoso-expenses.example/common/oauth2/v2.0/authorize?client_id=4765445b-32c6-49b0-83e6-1d93765276ca",
+    "action": ""
+   },
+   {
+    "filename": "expense-approval-2.webp",
+    "url": "https://login.contoso-expenses.example/common/login",
+    "action": "Typed an email address and pressed \"Next\""
+   },
+   {
+    "filename": "expense-approval-3.webp",
+    "url": "https://login.contoso-expenses.example/common/SAS/ProcessAuth",
+    "action": "Typed a password and pressed \"Sign in\""
+   }
+  ],
+  "threat_classifications": [],
+  "score_breakdown": {
+   "version": 2,
+   "score": 96.0,
+   "clues": [
+    {
+     "kind": "page",
+     "label": "Page",
+     "text": "login.contoso-expenses.example passes on Microsoft's real sign-in page. Who signs in there loses the password and the session, even with MFA (AiTM).",
+     "weight": 95,
+     "doubt_left": 5.0
+    },
+    {
+     "kind": "domain",
+     "label": "Domain",
+     "text": "Domain registered very recently (12 days ago)",
+     "weight": 20,
+     "doubt_left": 4.0
+    }
+   ],
+   "noted": [
+    "Copy of Microsoft's sign-in page: it has the same program code, but login.contoso-expenses.example isn't Microsoft's address.",
+    "Excessively long URL (114 characters)",
+    "Page contains a login/credential entry form",
+    "Typed an email address and pressed \"Next\": leads to a sign-in form: https://login.contoso-expenses.example/common/login"
+   ],
+   "coverage": [
+    {
+     "text": "Saw the page",
+     "ok": true
+    },
+    {
+     "text": "Clicked through the page",
+     "ok": true
+    },
+    {
+     "text": "Age of the domain known",
+     "ok": true
+    },
+    {
+     "text": "No threat feed was asked",
+     "ok": false
+    }
+   ]
+  },
+  "final_url": "https://login.contoso-expenses.example/common/oauth2/v2.0/authorize?client_id=4765445b-32c6-49b0-83e6-1d93765276ca",
+  "page_text": "Sign in to your account Contoso Sign in Next Can't access your account? Terms of use. Privacy & cookies",
+  "attack_type": "aitm",
+  "reasons": [
+   "login.contoso-expenses.example passes on Microsoft's real sign-in page. Who signs in there loses the password and the session, even with MFA (AiTM).",
+   "Copy of Microsoft's sign-in page: it has the same program code, but login.contoso-expenses.example isn't Microsoft's address."
+  ],
+  "indicators": [
+   {
+    "kind": "domain",
+    "value": "contoso-expenses.example",
+    "note": "The link, the page that the link opens, reached by: Typed an email address and pressed \"Next\", reached by: Typed a password and pressed \"Sign in\". Seen as login.contoso-expenses.example."
+   }
+  ],
+  "path": [
+   {
+    "url": "https://login.contoso-expenses.example/common/login",
+    "how": "Typed an email address and pressed \"Next\""
+   },
+   {
+    "url": "https://login.contoso-expenses.example/common/SAS/ProcessAuth",
+    "how": "Typed a password and pressed \"Sign in\", final page"
+   }
+  ],
+  "verdict_without_feeds": "Malicious"
+ }
+}
