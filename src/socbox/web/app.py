@@ -7,10 +7,8 @@ import json
 import logging
 import os
 import re
-import secrets
 import tempfile
 import threading
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -630,9 +628,13 @@ async def _input_error(request: Request, exc: _InputError) -> JSONResponse:
 
 
 async def _json_body(request: Request) -> dict[str, Any]:
+    """Return the JSON object of a request, {} if it is something else."""
     try:
-        body = await request.json()
-    except ValueError:
+        # Once more through JSON: half an emoji becomes "?", and NaN is refused. Neither
+        # could be saved or sent back.
+        text = json.dumps(await request.json(), ensure_ascii=False, allow_nan=False)
+        body = json.loads(text.encode("utf-8", "replace"))
+    except (ValueError, RecursionError):
         body = None
     return body if isinstance(body, dict) else {}
 
@@ -709,47 +711,22 @@ _active_streams: dict[str, asyncio.Queue] = {}
 # scan_id -> alert fields and route of an active scan, for its live page
 _active_inputs: dict[str, dict[str, Any]] = {}
 
-# ---------------------------------------------------------------------------
-# Transparent CAPTCHA-solve (noVNC) session tokens
-# ---------------------------------------------------------------------------
-# A short-lived token is minted when a human-present scan hits a CAPTCHA gate and
-# embedded in the view_url, so the live-browser viewer is only reachable while a
-# takeover is active. SECURITY: this is a v1 guard only - the noVNC endpoint MUST
-# sit behind API auth / SSO (item #6) or a VPN before any network exposure.
-_takeover_tokens: dict[str, float] = {}  # token -> expiry (epoch seconds)
-_takeover_tokens_lock = threading.Lock()
 
+def _view_url() -> str:
+    """Return the address of the live browser, in which an analyst solves a CAPTCHA.
 
-def _issue_takeover_token(ttl_seconds: float) -> str:
-    """Mint a single-use-ish session token valid for *ttl_seconds*."""
-    token = secrets.token_urlsafe(24)
-    with _takeover_tokens_lock:
-        _takeover_tokens[token] = time.time() + ttl_seconds
-    return token
-
-
-def _validate_takeover_token(token: str) -> bool:
-    """Return True if *token* is known and unexpired (pruning expired ones)."""
-    if not token:
-        return False
-    now = time.time()
-    with _takeover_tokens_lock:
-        for t, exp in list(_takeover_tokens.items()):
-            if exp < now:
-                _takeover_tokens.pop(t, None)
-        return token in _takeover_tokens
-
-
-def _build_view_url(token: str) -> str:
-    """Build the noVNC viewer URL for *token* from interactive config."""
+    SECURITY: only the VNC password protects it. Keep its port on this computer, or
+    behind a VPN.
+    """
     cfg = _config.get("interactive", {})
     base = cfg.get("novnc_public_url") or "http://localhost:6080/vnc.html"
-    params = f"autoconnect=true&resize=scale&reconnect=true&token={token}"
+    params = "autoconnect=true&resize=scale&reconnect=true"
     password = cfg.get("vnc_password") or ""
     if password:
         params += f"&password={quote(password)}"
     sep = "&" if "?" in base else "?"
     return f"{base}{sep}{params}"
+
 
 # ---------------------------------------------------------------------------
 # Routes
@@ -821,7 +798,6 @@ async def api_scan(request: Request) -> JSONResponse:
     human_present = bool(body.get("human_present")) and bool(
         _config.get("interactive", {}).get("enabled", False)
     )
-    solve_ttl = _config.get("interactive", {}).get("session_timeout_ms", 180_000) / 1000 + 60
 
     scan_id = uuid.uuid4().hex[:12]
 
@@ -841,12 +817,10 @@ async def api_scan(request: Request) -> JSONResponse:
         """Thread-safe callback that puts events on the async queue.
 
         For a human-present scan, an ``action_required`` (CAPTCHA gate) event is
-        enriched with a tokenised noVNC ``view_url`` so the UI can open the live
-        solver pointed at the takeover session.
+        enriched with the ``view_url`` of the live browser, so that the UI can open it.
         """
         if event_type == "action_required" and human_present and data["kind"] == "captcha":
-            token = _issue_takeover_token(solve_ttl)
-            data = {**data, "view_url": _build_view_url(token)}
+            data = {**data, "view_url": _view_url()}
         loop.call_soon_threadsafe(event_queue.put_nowait, (event_type, data))
 
     def run_scan() -> None:
@@ -946,17 +920,6 @@ async def stream(scan_id: str) -> StreamingResponse:
     )
 
 
-@app.get("/api/takeover/validate")
-async def takeover_validate(request: Request) -> JSONResponse:
-    """Validate a noVNC session token.
-
-    Used to gate access to the live-browser viewer (and as the hook a
-    websockify token-plugin can call). Returns ``{"valid": bool}``.
-    """
-    token = request.query_params.get("token", "")
-    return JSONResponse({"valid": _validate_takeover_token(token)})
-
-
 @app.get("/results/{scan_id}", response_class=HTMLResponse)
 async def results(request: Request, scan_id: str) -> HTMLResponse:
     """Render the full scan report page.
@@ -1040,13 +1003,11 @@ async def hash_lookup(request: Request) -> JSONResponse:
     Returns:
         JSON with detection counts, VT link, and any errors.
     """
-    body = await request.json()
-    sha256 = (body.get("sha256") or "").strip().lower()
-
-    if not sha256 or not re.match(r"^[a-f0-9]{64}$", sha256):
-        return JSONResponse(
-            {"error": "Invalid SHA-256 hash. Must be 64 hex characters."},
-            status_code=400,
+    sha256 = (await _json_body(request)).get("sha256")
+    sha256 = sha256.strip().lower() if isinstance(sha256, str) else ""
+    if not re.fullmatch(r"[a-f0-9]{64}", sha256):
+        raise _InputError(
+            'Invalid SHA-256 hash. Send {"sha256": "..."} with 64 characters from 0-9 and a-f.'
         )
 
     vt_key = get_api_key(_config, "virustotal")
@@ -1059,41 +1020,43 @@ async def hash_lookup(request: Request) -> JSONResponse:
     vt_link = f"https://www.virustotal.com/gui/file/{sha256}"
     timeout = _config.get("requests", {}).get("timeout", 10)
 
-    try:
-        resp = http_requests.get(
+    def ask() -> tuple[int, dict[str, Any]]:
+        answer = http_requests.get(
             f"https://www.virustotal.com/api/v3/files/{sha256}",
             headers={"x-apikey": vt_key},
             timeout=timeout,
         )
-    except http_requests.exceptions.RequestException as exc:
+        attributes = answer.json()["data"]["attributes"] if answer.status_code == 200 else {}
+        return answer.status_code, attributes
+
+    try:
+        status, attrs = await asyncio.to_thread(ask)
+    except (http_requests.exceptions.RequestException, ValueError, LookupError, TypeError) as exc:
+        logger.warning("VirusTotal lookup of %s failed: %s", sha256, exc)
         return JSONResponse(
-            {"error": f"VirusTotal request failed: {exc}", "vt_link": vt_link},
+            {"error": "VirusTotal can't be reached or gave no usable answer.", "vt_link": vt_link},
             status_code=502,
         )
 
-    if resp.status_code == 404:
+    if status == 404:
         return JSONResponse({
             "found": False,
             "vt_link": vt_link,
             "message": "Hash not found in VirusTotal database.",
         })
 
-    if resp.status_code != 200:
+    if status != 200:
         return JSONResponse(
-            {"error": f"VirusTotal returned HTTP {resp.status_code}", "vt_link": vt_link},
+            {"error": f"VirusTotal returned HTTP {status}", "vt_link": vt_link},
             status_code=502,
         )
 
-    data = resp.json()
-    stats = data.get("data", {}).get("attributes", {}).get(
-        "last_analysis_stats", {},
-    )
+    stats = attrs.get("last_analysis_stats", {})
     malicious = stats.get("malicious", 0)
     suspicious = stats.get("suspicious", 0)
     undetected = stats.get("undetected", 0)
     total = scanned_engine_total(stats)
 
-    attrs = data.get("data", {}).get("attributes", {})
     ptc = attrs.get("popular_threat_classification", {})
     threat_label_list = ptc.get("popular_threat_name", [])
     threat_cat_list = ptc.get("popular_threat_category", [])
