@@ -24,6 +24,7 @@ import signal
 import subprocess
 import sys
 import time
+from typing import Any
 
 from playwright.sync_api import (
     Browser,
@@ -359,12 +360,44 @@ def wait_for_manual_captcha_solve(page: Page, provider: str) -> bool:
     return False
 
 
+_NO_SANDBOX = (
+    "Chrome's sandbox can't run {why}. SOC Box doesn't open hostile pages without it. {fix} "
+    "SOCBOX_CHROME_SANDBOX=0 turns the sandbox off: only on a machine you can throw away."
+)
+
+
+class SandboxError(RuntimeError):
+    """Chrome's sandbox can't run, so there is no browser."""
+
+
+def _use_sandbox() -> bool:
+    """Return whether Chrome runs in its sandbox: always, unless the environment says 0."""
+    if os.environ.get("SOCBOX_CHROME_SANDBOX", "").strip() == "0":
+        logger.warning("SOCBOX_CHROME_SANDBOX=0: Chrome opens this page without its sandbox")
+        return False
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        raise SandboxError(_NO_SANDBOX.format(why="as root", fix="Run SOC Box as a normal user."))
+    return True
+
+
+def _start(chromium: BrowserType, **settings: Any) -> Browser:
+    """Start a browser, and say it in plain words if its sandbox is the problem."""
+    try:
+        return chromium.launch(**settings)
+    except Exception as exc:
+        if re.search("no usable sandbox|sandboxing failed", str(exc), re.IGNORECASE):
+            raise SandboxError(_NO_SANDBOX.format(
+                why="here", fix="The system has to allow user namespaces.",
+            )) from exc
+        raise
+
+
 def launch_browser(chromium: BrowserType, *, interactive: bool = False) -> Browser:
     """Launch a browser configured for phishing analysis.
 
     Uses the system-installed Chrome (headed) to get a real TLS fingerprint
     that passes Cloudflare Turnstile.  Falls back to bundled Chromium if
-    system Chrome is unavailable.
+    system Chrome is unavailable. Chrome's own sandbox is on.
 
     By default the window is pushed off-screen so no GUI is visible. In
     ``interactive`` mode the window is kept on-screen (and the fallback runs
@@ -388,6 +421,7 @@ def launch_browser(chromium: BrowserType, *, interactive: bool = False) -> Brows
     ]
     # Every connection is checked there, see socbox.egress.
     proxy: ProxySettings = {"server": egress.proxy_url()}
+    sandbox = _use_sandbox()  # Playwright turns it off unless told otherwise
 
     if interactive:
         # Fill the virtual display so the live noVNC viewer shows a large,
@@ -406,7 +440,9 @@ def launch_browser(chromium: BrowserType, *, interactive: bool = False) -> Brows
 
     # Try system Chrome first (headed)
     try:
-        browser = chromium.launch(
+        browser = _start(
+            chromium,
+            chromium_sandbox=sandbox,
             headless=False,
             channel="chrome",
             args=chrome_args,
@@ -417,12 +453,16 @@ def launch_browser(chromium: BrowserType, *, interactive: bool = False) -> Brows
             "on-screen/interactive" if interactive else "off-screen",
         )
         return browser
+    except SandboxError:
+        raise  # another browser has the same problem
     except Exception as exc:
         logger.debug("System Chrome not available: %s", exc)
 
     # Fallback: bundled Chromium. Must be headed in interactive mode so the
     # operator can actually see and solve the challenge.
-    browser = chromium.launch(
+    browser = _start(
+        chromium,
+        chromium_sandbox=sandbox,
         headless=not interactive,
         args=base_args,
         proxy=proxy,
