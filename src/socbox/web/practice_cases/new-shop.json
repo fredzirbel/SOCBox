@@ -1,0 +1,159 @@
+{
+ "scan_id": "new-shop",
+ "domain": "",
+ "ip": "",
+ "disposition": null,
+ "answers": {},
+ "alert": {},
+ "route": "",
+ "report": {
+  "url": "https://candle-corner.example/",
+  "overall_score": 20.0,
+  "risk_category": "Nothing Found",
+  "confidence": 65.0,
+  "analyzer_results": [
+   {
+    "analyzer_name": "URL Lexical Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "WHOIS/DNS Inspection",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Domain registered very recently (10 days ago)",
+      "severity": "high",
+      "sign": "new_domain"
+     },
+     {
+      "description": "Domain has no MX records (no email infrastructure)",
+      "severity": "low",
+      "sign": "no_mail"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "SSL/TLS Certificate",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Threat Feed Integration",
+    "status": "SKIPPED",
+    "findings": [],
+    "error_message": "No threat feeds configured (add API keys to config)"
+   },
+   {
+    "analyzer_name": "HTTP Response Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Missing X-Frame-Options and CSP headers (clickjacking risk)",
+      "severity": "info",
+      "sign": "no_frame_rules"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Page Content Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Link Discovery Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "No button or form led to another page",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Download Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "The site did not deliver a file",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   }
+  ],
+  "feed_results": [],
+  "redirect_chain": [],
+  "recommendation": "No signs of an attack. That is not proof that the page is safe.",
+  "timestamp": "2026-12-31T21:50:44.085877+00:00",
+  "screenshot_path": "",
+  "osint_links": [],
+  "resolved_ip": "",
+  "discovered_links": [],
+  "file_download": null,
+  "screens": [
+   {
+    "filename": "new-shop-1.webp",
+    "url": "https://candle-corner.example/",
+    "action": ""
+   }
+  ],
+  "threat_classifications": [],
+  "score_breakdown": {
+   "version": 2,
+   "score": 20.0,
+   "clues": [
+    {
+     "kind": "domain",
+     "label": "Domain",
+     "text": "Domain registered very recently (10 days ago)",
+     "weight": 20,
+     "doubt_left": 80.0
+    }
+   ],
+   "noted": [
+    "Domain has no MX records (no email infrastructure)",
+    "Missing X-Frame-Options and CSP headers (clickjacking risk)"
+   ],
+   "coverage": [
+    {
+     "text": "Saw the page",
+     "ok": true
+    },
+    {
+     "text": "Found nothing to click",
+     "ok": true
+    },
+    {
+     "text": "Age of the domain known",
+     "ok": true
+    },
+    {
+     "text": "No threat feed was asked",
+     "ok": false
+    }
+   ]
+  },
+  "final_url": "https://candle-corner.example/",
+  "page_text": "Candle Corner Candle Corner Candles Workshop Contact We just opened! Hand-poured candles from our small workshop. We ship every Friday. Pine and smoke 14.00 Orange peel 12.50 Plain beeswax 11.00 Add to basket Pay by invoice or with PayPal. Candle Corner, Nora Lindqvist, 4 Mill Lane. Open Tuesday to Saturday.",
+  "attack_type": "",
+  "reasons": [],
+  "indicators": [
+   {
+    "kind": "domain",
+    "value": "candle-corner.example",
+    "note": "The link, the page that the link opens."
+   }
+  ],
+  "path": [],
+  "verdict_without_feeds": "Nothing Found"
+ }
+}

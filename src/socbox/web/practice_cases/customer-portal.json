@@ -1,0 +1,157 @@
+{
+ "scan_id": "customer-portal",
+ "domain": "",
+ "ip": "",
+ "disposition": null,
+ "answers": {},
+ "alert": {},
+ "route": "",
+ "report": {
+  "url": "https://app.alder-ledger.example/login",
+  "overall_score": 0.0,
+  "risk_category": "Nothing Found",
+  "confidence": 65.0,
+  "analyzer_results": [
+   {
+    "analyzer_name": "URL Lexical Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Suspicious path keywords: /login",
+      "severity": "low",
+      "sign": "path_words"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "WHOIS/DNS Inspection",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "SSL/TLS Certificate",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Threat Feed Integration",
+    "status": "SKIPPED",
+    "findings": [],
+    "error_message": "No threat feeds configured (add API keys to config)"
+   },
+   {
+    "analyzer_name": "HTTP Response Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Missing X-Frame-Options and CSP headers (clickjacking risk)",
+      "severity": "info",
+      "sign": "no_frame_rules"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Page Content Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Page contains a login/credential entry form",
+      "severity": "low",
+      "sign": "login_form"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Link Discovery Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Download Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "The site did not deliver a file",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   }
+  ],
+  "feed_results": [],
+  "redirect_chain": [],
+  "recommendation": "No signs of an attack. That is not proof that the page is safe.",
+  "timestamp": "2026-12-31T21:50:53.849746+00:00",
+  "screenshot_path": "",
+  "osint_links": [],
+  "resolved_ip": "",
+  "discovered_links": [],
+  "file_download": null,
+  "screens": [
+   {
+    "filename": "customer-portal-1.webp",
+    "url": "https://app.alder-ledger.example/login",
+    "action": ""
+   },
+   {
+    "filename": "customer-portal-2.webp",
+    "url": "https://app.alder-ledger.example/session",
+    "action": "Typed a password and pressed \"Log in\""
+   }
+  ],
+  "threat_classifications": [],
+  "score_breakdown": {
+   "version": 2,
+   "score": 0.0,
+   "clues": [],
+   "noted": [
+    "Suspicious path keywords: /login",
+    "Missing X-Frame-Options and CSP headers (clickjacking risk)",
+    "Page contains a login/credential entry form"
+   ],
+   "coverage": [
+    {
+     "text": "Saw the page",
+     "ok": true
+    },
+    {
+     "text": "Clicked through the page",
+     "ok": true
+    },
+    {
+     "text": "Age of the domain known",
+     "ok": true
+    },
+    {
+     "text": "No threat feed was asked",
+     "ok": false
+    }
+   ]
+  },
+  "final_url": "https://app.alder-ledger.example/login",
+  "page_text": "Log in | Alder Ledger Alder Ledger Product Prices Help Log in to Alder Ledger Log in Sign in with Microsoft Sign in with Google",
+  "attack_type": "",
+  "reasons": [],
+  "indicators": [
+   {
+    "kind": "domain",
+    "value": "alder-ledger.example",
+    "note": "The link, the page that the link opens, reached by: Typed a password and pressed \"Log in\", got the made-up password. Seen as app.alder-ledger.example."
+   }
+  ],
+  "path": [
+   {
+    "url": "https://app.alder-ledger.example/session",
+    "how": "Typed a password and pressed \"Log in\", final page"
+   }
+  ],
+  "verdict_without_feeds": "Nothing Found"
+ }
+}

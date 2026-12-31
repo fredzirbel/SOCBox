@@ -1,0 +1,149 @@
+{
+ "scan_id": "mail-viewer",
+ "domain": "",
+ "ip": "",
+ "disposition": null,
+ "answers": {},
+ "alert": {},
+ "route": "",
+ "report": {
+  "url": "https://encrypted-mail-viewer.example/m/5513",
+  "overall_score": 50.0,
+  "risk_category": "Uncertain",
+  "confidence": 0.0,
+  "analyzer_results": [
+   {
+    "analyzer_name": "URL Lexical Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "WHOIS/DNS Inspection",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "SSL/TLS Certificate",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Threat Feed Integration",
+    "status": "SKIPPED",
+    "findings": [],
+    "error_message": "No threat feeds configured (add API keys to config)"
+   },
+   {
+    "analyzer_name": "HTTP Response Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Missing X-Frame-Options and CSP headers (clickjacking risk)",
+      "severity": "info",
+      "sign": "no_frame_rules"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Page Content Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Link Discovery Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "No button or form led to another page",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Download Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "The site did not deliver a file",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   }
+  ],
+  "feed_results": [],
+  "redirect_chain": [],
+  "recommendation": "The link asks for access to the visitor's account (Mail.ReadWrite, Mail.Send) for an app on mailviewer-app.example. It needs no password, and a new password doesn't stop it.",
+  "timestamp": "2026-12-31T21:50:50.178600+00:00",
+  "screenshot_path": "",
+  "osint_links": [],
+  "resolved_ip": "",
+  "discovered_links": [],
+  "file_download": null,
+  "screens": [
+   {
+    "filename": "mail-viewer-1.webp",
+    "url": "https://encrypted-mail-viewer.example/m/5513",
+    "action": ""
+   }
+  ],
+  "threat_classifications": [],
+  "score_breakdown": {
+   "version": 2,
+   "score": 50.0,
+   "clues": [
+    {
+     "kind": "page",
+     "label": "Page",
+     "text": "The link asks for access to the visitor's account (Mail.ReadWrite, Mail.Send) for an app on mailviewer-app.example. It needs no password, and a new password doesn't stop it.",
+     "weight": 50,
+     "doubt_left": 50.0
+    }
+   ],
+   "noted": [
+    "Missing X-Frame-Options and CSP headers (clickjacking risk)"
+   ],
+   "coverage": [
+    {
+     "text": "Saw the page",
+     "ok": true
+    },
+    {
+     "text": "Found nothing to click",
+     "ok": true
+    },
+    {
+     "text": "Age of the domain known",
+     "ok": true
+    },
+    {
+     "text": "No threat feed was asked",
+     "ok": false
+    }
+   ]
+  },
+  "final_url": "https://encrypted-mail-viewer.example/m/5513",
+  "page_text": "Encrypted message Mail Viewer You have an encrypted message Connect your mailbox to read it. You don't need a new password. Continue with Microsoft",
+  "attack_type": "consent",
+  "reasons": [
+   "The link asks for access to the visitor's account (Mail.ReadWrite, Mail.Send) for an app on mailviewer-app.example. It needs no password, and a new password doesn't stop it."
+  ],
+  "indicators": [
+   {
+    "kind": "domain",
+    "value": "encrypted-mail-viewer.example",
+    "note": "The link, the page that the link opens."
+   }
+  ],
+  "path": [],
+  "verdict_without_feeds": "Uncertain"
+ }
+}

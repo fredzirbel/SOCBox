@@ -1,0 +1,177 @@
+{
+ "scan_id": "bonus-file",
+ "domain": "",
+ "ip": "",
+ "disposition": null,
+ "answers": {},
+ "alert": {},
+ "route": "",
+ "report": {
+  "url": "https://files.cedar-hr-docs.example/s/q4",
+  "overall_score": 95.5,
+  "risk_category": "Malicious",
+  "confidence": 95.5,
+  "analyzer_results": [
+   {
+    "analyzer_name": "URL Lexical Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "WHOIS/DNS Inspection",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Domain registered recently (41 days ago)",
+      "severity": "medium",
+      "sign": "young_domain"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "SSL/TLS Certificate",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Threat Feed Integration",
+    "status": "SKIPPED",
+    "findings": [],
+    "error_message": "No threat feeds configured (add API keys to config)"
+   },
+   {
+    "analyzer_name": "HTTP Response Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Missing X-Frame-Options and CSP headers (clickjacking risk)",
+      "severity": "info",
+      "sign": "no_frame_rules"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Page Content Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Link Discovery Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Clicked \"Continue to Microsoft\": leads to microsoft.com, which a known brand owns",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Download Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "The site did not deliver a file",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   }
+  ],
+  "feed_results": [],
+  "redirect_chain": [],
+  "recommendation": "Device code phishing: the page promises a document or message, and has the visitor type its code HXKD7TQPM on a real sign-in page. That signs in the attacker.",
+  "timestamp": "2026-12-31T21:50:41.861439+00:00",
+  "screenshot_path": "",
+  "osint_links": [],
+  "resolved_ip": "",
+  "discovered_links": [],
+  "file_download": null,
+  "screens": [
+   {
+    "filename": "bonus-file-1.webp",
+    "url": "https://files.cedar-hr-docs.example/s/q4",
+    "action": ""
+   },
+   {
+    "filename": "bonus-file-2.webp",
+    "url": "https://microsoft.com/devicelogin",
+    "action": "Clicked \"Continue to Microsoft\""
+   }
+  ],
+  "threat_classifications": [],
+  "score_breakdown": {
+   "version": 2,
+   "score": 95.5,
+   "clues": [
+    {
+     "kind": "page",
+     "label": "Page",
+     "text": "Device code phishing: the page promises a document or message, and has the visitor type its code HXKD7TQPM on a real sign-in page. That signs in the attacker.",
+     "weight": 95,
+     "doubt_left": 5.0
+    },
+    {
+     "kind": "domain",
+     "label": "Domain",
+     "text": "Domain registered recently (41 days ago)",
+     "weight": 10,
+     "doubt_left": 4.5
+    }
+   ],
+   "noted": [
+    "Missing X-Frame-Options and CSP headers (clickjacking risk)"
+   ],
+   "coverage": [
+    {
+     "text": "Saw the page",
+     "ok": true
+    },
+    {
+     "text": "Typed nothing, the site belongs to a known brand",
+     "ok": true
+    },
+    {
+     "text": "Age of the domain known",
+     "ok": true
+    },
+    {
+     "text": "No threat feed was asked",
+     "ok": false
+    }
+   ]
+  },
+  "final_url": "https://files.cedar-hr-docs.example/s/q4",
+  "page_text": "Shared file Shared file Q4_Bonus_Plan.xlsx This is a protected document. To open it, copy the code and enter it on the next page. Then sign in with your Microsoft work account. HXKD7TQPM Copy code Continue to Microsoft The code is valid for 15 minutes.",
+  "attack_type": "device_code",
+  "reasons": [
+   "Device code phishing: the page promises a document or message, and has the visitor type its code HXKD7TQPM on a real sign-in page. That signs in the attacker."
+  ],
+  "indicators": [
+   {
+    "kind": "domain",
+    "value": "cedar-hr-docs.example",
+    "note": "The link, the page that the link opens. Seen as files.cedar-hr-docs.example."
+   },
+   {
+    "kind": "command",
+    "value": "HXKD7TQPM",
+    "note": "The page puts this on the clipboard."
+   }
+  ],
+  "path": [
+   {
+    "url": "https://microsoft.com/devicelogin",
+    "how": "Clicked \"Continue to Microsoft\", final page"
+   }
+  ],
+  "verdict_without_feeds": "Malicious"
+ }
+}

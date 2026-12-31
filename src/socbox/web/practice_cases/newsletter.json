@@ -1,0 +1,191 @@
+{
+ "scan_id": "newsletter",
+ "domain": "",
+ "ip": "",
+ "disposition": null,
+ "answers": {},
+ "alert": {},
+ "route": "",
+ "report": {
+  "url": "https://click.mailroom.example/c/8f21?m=1182",
+  "overall_score": 10.0,
+  "risk_category": "Nothing Found",
+  "confidence": 65.0,
+  "analyzer_results": [
+   {
+    "analyzer_name": "URL Lexical Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "WHOIS/DNS Inspection",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "SSL/TLS Certificate",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Threat Feed Integration",
+    "status": "SKIPPED",
+    "findings": [],
+    "error_message": "No threat feeds configured (add API keys to config)"
+   },
+   {
+    "analyzer_name": "HTTP Response Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Long redirect chain (4 redirects)",
+      "severity": "low",
+      "sign": "many_redirects"
+     },
+     {
+      "description": "Cross-domain redirect: mailroom.example -> tailwind-toys.example",
+      "severity": "low",
+      "sign": "other_site"
+     },
+     {
+      "description": "Missing X-Frame-Options and CSP headers (clickjacking risk)",
+      "severity": "info",
+      "sign": "no_frame_rules"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Page Content Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Link Discovery Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "No button or form led to another page",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Download Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "The site did not deliver a file",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   }
+  ],
+  "feed_results": [],
+  "redirect_chain": [
+   "https://click.mailroom.example/c/8f21?m=1182",
+   "https://track.mailroom.example/r/8f21",
+   "https://links.shopcount.example/go?s=tailwind",
+   "https://tailwind-toys.example/",
+   "https://www.tailwind-toys.example/sale"
+  ],
+  "recommendation": "No signs of an attack. That is not proof that the page is safe.",
+  "timestamp": "2026-12-31T21:50:23.589172+00:00",
+  "screenshot_path": "",
+  "osint_links": [],
+  "resolved_ip": "",
+  "discovered_links": [],
+  "file_download": null,
+  "screens": [
+   {
+    "filename": "newsletter-1.webp",
+    "url": "https://www.tailwind-toys.example/sale",
+    "action": ""
+   }
+  ],
+  "threat_classifications": [],
+  "score_breakdown": {
+   "version": 2,
+   "score": 10.0,
+   "clues": [
+    {
+     "kind": "path",
+     "label": "Way to the page",
+     "text": "Long redirect chain (4 redirects)",
+     "weight": 10,
+     "doubt_left": 90.0
+    }
+   ],
+   "noted": [
+    "Cross-domain redirect: mailroom.example -> tailwind-toys.example",
+    "Missing X-Frame-Options and CSP headers (clickjacking risk)"
+   ],
+   "coverage": [
+    {
+     "text": "Saw the page",
+     "ok": true
+    },
+    {
+     "text": "Found nothing to click",
+     "ok": true
+    },
+    {
+     "text": "Age of the domain known",
+     "ok": true
+    },
+    {
+     "text": "No threat feed was asked",
+     "ok": false
+    }
+   ]
+  },
+  "final_url": "https://www.tailwind-toys.example/sale",
+  "page_text": "Winter sale | Tailwind Toys Tailwind Toys Planes Trains Puzzles Basket (0) Winter sale: up to 40% off Wooden toys, made to last. The sale ends on Sunday evening. Glider kit 18.90, was 27.00 Night train 34.50, was 49.00 Puzzle, 300 pieces 9.90, was 14.00 Pay by card, PayPal, Apple Pay or Google Pay. Free delivery from 50.00. Send back what you don't like within 30 days. You get our newsletter because you signed up for it. Tailwind Toys, 12 Harbor Road.",
+  "attack_type": "",
+  "reasons": [],
+  "indicators": [
+   {
+    "kind": "domain",
+    "value": "mailroom.example",
+    "note": "The link, on the way to the page. Seen as click.mailroom.example, track.mailroom.example."
+   },
+   {
+    "kind": "domain",
+    "value": "shopcount.example",
+    "note": "On the way to the page. Seen as links.shopcount.example."
+   },
+   {
+    "kind": "domain",
+    "value": "tailwind-toys.example",
+    "note": "On the way to the page, the page that the link opens."
+   }
+  ],
+  "path": [
+   {
+    "url": "https://track.mailroom.example/r/8f21",
+    "how": "Redirect"
+   },
+   {
+    "url": "https://links.shopcount.example/go?s=tailwind",
+    "how": "Redirect"
+   },
+   {
+    "url": "https://tailwind-toys.example/",
+    "how": "Redirect"
+   },
+   {
+    "url": "https://www.tailwind-toys.example/sale",
+    "how": "Redirect, final page"
+   }
+  ],
+  "verdict_without_feeds": "Nothing Found"
+ }
+}

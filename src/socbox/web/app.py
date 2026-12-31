@@ -39,7 +39,7 @@ from socbox.models import RiskCategory, ScanReport
 from socbox.netguard import target_block_reason
 from socbox.scanner import scan_url, shutdown_browser
 from socbox.visit import way_from
-from socbox.web import compare, writeup
+from socbox.web import compare, practice, writeup
 from socbox.web.auth import (
     HostMiddleware,
     SameOriginMiddleware,
@@ -1592,6 +1592,10 @@ async def api_kql_generate(request: Request) -> JSONResponse:
     if not text:
         raise _InputError('Send a JSON object with the indicators in "text".')
     return JSONResponse(await asyncio.to_thread(generate_from_text, text, _config))
+
+
+# The Practice page and its cases
+app.include_router(practice.router)
 
 
 # ---------------------------------------------------------------------------

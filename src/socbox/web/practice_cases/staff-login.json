@@ -1,0 +1,150 @@
+{
+ "scan_id": "staff-login",
+ "domain": "",
+ "ip": "",
+ "disposition": null,
+ "answers": {},
+ "alert": {},
+ "route": "",
+ "report": {
+  "url": "https://signin.fl-people.example/",
+  "overall_score": 0.0,
+  "risk_category": "Nothing Found",
+  "confidence": 65.0,
+  "analyzer_results": [
+   {
+    "analyzer_name": "URL Lexical Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "WHOIS/DNS Inspection",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "SSL/TLS Certificate",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Threat Feed Integration",
+    "status": "SKIPPED",
+    "findings": [],
+    "error_message": "No threat feeds configured (add API keys to config)"
+   },
+   {
+    "analyzer_name": "HTTP Response Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Missing X-Frame-Options and CSP headers (clickjacking risk)",
+      "severity": "info",
+      "sign": "no_frame_rules"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Page Content Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Page contains a login/credential entry form",
+      "severity": "low",
+      "sign": "login_form"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Link Discovery Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Download Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "The site did not deliver a file",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   }
+  ],
+  "feed_results": [],
+  "redirect_chain": [],
+  "recommendation": "No signs of an attack. That is not proof that the page is safe.",
+  "timestamp": "2026-12-31T21:50:30.919063+00:00",
+  "screenshot_path": "",
+  "osint_links": [],
+  "resolved_ip": "",
+  "discovered_links": [],
+  "file_download": null,
+  "screens": [
+   {
+    "filename": "staff-login-1.webp",
+    "url": "https://signin.fl-people.example/",
+    "action": ""
+   },
+   {
+    "filename": "staff-login-2.webp",
+    "url": "https://signin.fl-people.example/login",
+    "action": "Typed a password and pressed \"Sign in\""
+   }
+  ],
+  "threat_classifications": [],
+  "score_breakdown": {
+   "version": 2,
+   "score": 0.0,
+   "clues": [],
+   "noted": [
+    "Missing X-Frame-Options and CSP headers (clickjacking risk)",
+    "Page contains a login/credential entry form"
+   ],
+   "coverage": [
+    {
+     "text": "Saw the page",
+     "ok": true
+    },
+    {
+     "text": "Clicked through the page",
+     "ok": true
+    },
+    {
+     "text": "Age of the domain known",
+     "ok": true
+    },
+    {
+     "text": "No threat feed was asked",
+     "ok": false
+    }
+   ]
+  },
+  "final_url": "https://signin.fl-people.example/",
+  "page_text": "Fabrikam Logistics - Sign In Fabrikam Logistics Sign In Username Password Sign in Powered by Okta. Need help signing in?",
+  "attack_type": "",
+  "reasons": [],
+  "indicators": [
+   {
+    "kind": "domain",
+    "value": "fl-people.example",
+    "note": "The link, the page that the link opens, reached by: Typed a password and pressed \"Sign in\", got the made-up password. Seen as signin.fl-people.example."
+   }
+  ],
+  "path": [
+   {
+    "url": "https://signin.fl-people.example/login",
+    "how": "Typed a password and pressed \"Sign in\", final page"
+   }
+  ],
+  "verdict_without_feeds": "Nothing Found"
+ }
+}

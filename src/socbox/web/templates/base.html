@@ -15,8 +15,8 @@
 <header class="top">
     <a href="/" class="brand"><img src="/static/img/socbox-mark.svg" alt="" width="26" height="26">SOC Box</a>
     <nav aria-label="Tools">
-        {% for path, name in (("/", "Scan"), ("/bulk", "Bulk"), ("/tools/ip", "IP Enrich"), ("/tools/kql", "KQL")) %}
-        <a href="{{ path }}"{% if request.url.path == path %} aria-current="page"{% endif %}>{{ name }}</a>
+        {% for path, name in (("/", "Scan"), ("/bulk", "Bulk"), ("/tools/ip", "IP Enrich"), ("/tools/kql", "KQL"), ("/practice", "Practice")) %}
+        <a href="{{ path }}"{% if request.url.path == path or (path == "/practice" and request.url.path.startswith("/practice/")) %} aria-current="page"{% endif %}>{{ name }}</a>
         {% endfor %}
     </nav>
     <button id="theme-toggle" type="button"><span class="to-dark">Dark mode</span><span class="to-light">Light mode</span></button>

@@ -215,6 +215,28 @@ td .copy { display: inline-block; }
     .compare [data-name]::before { content: attr(data-name) ": "; color: var(--soft); font-weight: 400; }
 }
 
+/* Practice */
+.top nav a { white-space: nowrap; }
+@media (max-width: 400px) { .top nav { gap: 13px; } }
+.cases { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 0 18px; }
+.cases .card { display: block; height: calc(100% - 22px); color: inherit; text-decoration: none; }
+.cases img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 10; margin-bottom: 14px; border-radius: 12px; border: 1px solid var(--rule); object-fit: cover; object-position: top; }
+.cases a:hover h2 { color: var(--blue); }
+.above { margin-bottom: 6px; }
+.clue { padding: 14px 0; border-top: 1px solid var(--rule); }
+.clue legend, .pick legend { padding: 0; }
+.clue legend { margin-bottom: 8px; }
+.clue:first-child { border: 0; }
+.clue .answer { margin-top: 8px; }
+.clue .seg, .pick .seg { width: fit-content; }
+.pick legend { margin-bottom: 8px; font-size: 22px; font-weight: 600; letter-spacing: -.03em; }
+.pick > label { display: flex; gap: 12px; padding: 9px 0; cursor: pointer; }
+.pick > label input { flex: none; width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--blue); }
+.pick + .pick { margin-top: 22px; }
+.pick p { margin: 0 0 8px 30px; }
+#result > p { max-width: 62em; }
+#marks:not(:empty) { margin-top: 16px; }
+
 /* --- Enlarged screenshot --- */
 dialog { max-width: 94vw; max-height: 94vh; padding: 0; border: 0; border-radius: 12px; background: var(--card); cursor: zoom-out; opacity: 0; transition: opacity .25s, display .25s allow-discrete, overlay .25s allow-discrete; }
 dialog[open] { opacity: 1; }

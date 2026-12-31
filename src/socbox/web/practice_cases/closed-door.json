@@ -1,0 +1,149 @@
+{
+ "scan_id": "closed-door",
+ "domain": "",
+ "ip": "",
+ "disposition": null,
+ "answers": {},
+ "alert": {},
+ "route": "",
+ "report": {
+  "url": "https://secure.parcel-forms.example/f/77120",
+  "overall_score": 20.0,
+  "risk_category": "Could Not Check",
+  "confidence": 0.0,
+  "analyzer_results": [
+   {
+    "analyzer_name": "URL Lexical Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "WHOIS/DNS Inspection",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Domain registered very recently (24 days ago)",
+      "severity": "high",
+      "sign": "new_domain"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "SSL/TLS Certificate",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Threat Feed Integration",
+    "status": "SKIPPED",
+    "findings": [],
+    "error_message": "No threat feeds configured (add API keys to config)"
+   },
+   {
+    "analyzer_name": "HTTP Response Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "Missing X-Frame-Options and CSP headers (clickjacking risk)",
+      "severity": "info",
+      "sign": "no_frame_rules"
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Page Content Analysis",
+    "status": "COMPLETED",
+    "findings": [],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Link Discovery Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "No button or form led to another page",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   },
+   {
+    "analyzer_name": "Download Analysis",
+    "status": "COMPLETED",
+    "findings": [
+     {
+      "description": "The site did not deliver a file",
+      "severity": "info",
+      "sign": ""
+     }
+    ],
+    "error_message": ""
+   }
+  ],
+  "feed_results": [],
+  "redirect_chain": [],
+  "recommendation": "The site answered with an error (HTTP 403).",
+  "timestamp": "2026-12-31T21:50:46.021843+00:00",
+  "screenshot_path": "",
+  "osint_links": [],
+  "resolved_ip": "",
+  "discovered_links": [],
+  "file_download": null,
+  "screens": [
+   {
+    "filename": "closed-door-1.webp",
+    "url": "https://secure.parcel-forms.example/f/77120",
+    "action": ""
+   }
+  ],
+  "threat_classifications": [],
+  "score_breakdown": {
+   "version": 2,
+   "score": 20.0,
+   "clues": [
+    {
+     "kind": "domain",
+     "label": "Domain",
+     "text": "Domain registered very recently (24 days ago)",
+     "weight": 20,
+     "doubt_left": 80.0
+    }
+   ],
+   "noted": [
+    "Missing X-Frame-Options and CSP headers (clickjacking risk)"
+   ],
+   "coverage": [
+    {
+     "text": "Did not see the page",
+     "ok": false
+    },
+    {
+     "text": "Age of the domain known",
+     "ok": true
+    },
+    {
+     "text": "No threat feed was asked",
+     "ok": false
+    }
+   ]
+  },
+  "final_url": "https://secure.parcel-forms.example/f/77120",
+  "page_text": "Access denied Access denied This page can't be shown to your network. Error 403. Reference 4c1f-77120.",
+  "attack_type": "",
+  "reasons": [],
+  "indicators": [
+   {
+    "kind": "domain",
+    "value": "parcel-forms.example",
+    "note": "The link, the page that the link opens. Seen as secure.parcel-forms.example."
+   }
+  ],
+  "path": [],
+  "verdict_without_feeds": "Could Not Check"
+ }
+}

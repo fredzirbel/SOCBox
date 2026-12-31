@@ -1,0 +1,596 @@
+# The cases of the Practice page, in the order in which they are shown.
+#
+# What SOC Box says comes from the .json file next to this one, made by
+#     python -m tests.practice.save_cases
+# "socbox" repeats its verdict, and a test compares the two: if a change to the scoring
+# changes a verdict, the text has to follow.
+#
+# verdict and socbox.verdict may differ. The first is what a careful analyst decides with all
+# clues, also those from the logs and the email, which a scan of a link can't see.
+# mark of a clue: proof, hint or nothing.
+
+- id: newsletter
+  title: A link with four stops
+  alert:
+    name: Link reported by a user
+    user: dana.reyes@contoso.com
+    sender: news@tailwind-toys.example
+    subject: "Winter sale: up to 40% off"
+    time: "Monday, 08:42"
+    story: Dana reported the email because the link shows another address than the shop. She didn't buy or type anything.
+  clues:
+    - from: Way
+      text: The link goes through four redirects and three companies before a page opens.
+      mark: nothing
+      why: Senders of newsletters count clicks this way, often with more than one service. Attackers use redirects too, so the number alone doesn't help you.
+    - from: Way
+      text: The last page is on www.tailwind-toys.example, the same domain as the sender's address.
+      mark: hint
+      why: It speaks for a real newsletter. An attacker mostly sends from one place and leads to another.
+    - from: Email
+      text: SPF, DKIM and DMARC pass for tailwind-toys.example.
+      mark: hint
+      why: The email really comes from that domain. That is good to know, but attackers own domains too.
+    - from: Email
+      text: The logs show a newsletter from this sender every month for two years, and Dana opened several of them.
+      mark: hint
+      why: A long, quiet history makes an attack less likely. A hacked shop could still send one bad email, so look at the page as well.
+    - from: Page
+      text: The page names PayPal, Apple Pay and Google Pay, and has no field to type in.
+      mark: nothing
+      why: Every shop names the ways to pay. It would matter if the page asked for a PayPal password.
+  verdict: Harmless
+  actions:
+    - text: Block click.mailroom.example, because it hides where links go
+      why: Many honest companies send their newsletters through such a service. The block would break all of their links.
+    - text: Reset Dana's password and revoke her sessions
+      why: Nothing asked for a password, and she didn't type one.
+    - text: Close it as a false positive, and thank Dana for the report
+      best: true
+      why: There is nothing to repair. A short thank you matters, because people who feel silly stop reporting.
+    - text: Delete the email from all mailboxes
+      why: Other people signed up for this newsletter too. Deleting wanted mail costs trust.
+  explanation: >-
+    This is a normal newsletter. The stops on the way are click counters, and the last page belongs to the sender.
+    The page wants nothing from the visitor, and the sender has a long history with this user.
+    No single clue proves that it is harmless, but they all fit together.
+  socbox:
+    verdict: Nothing Found
+    text: SOC Box gave a few points for the many redirects, but far too few for a warning. It never says "harmless". You could, because you also knew the email and its history.
+
+- id: password-notice
+  title: A password that expires today
+  alert:
+    name: A potentially malicious URL click was detected
+    user: lee.novak@contoso.com
+    sender: it-service@staff-mail-renewal.example
+    subject: Your password expires today
+    time: "Tuesday, 09:14"
+    story: Lee clicked the link at 09:06. On the phone he says that he typed his password, and that the page then thanked him.
+  clues:
+    - from: Page
+      text: The page says "Microsoft" and "Sign in", and its address is staff-mail-renewal.example.
+      mark: hint
+      why: Microsoft signs people in on its own domains, such as login.microsoftonline.com. A foreign address is a strong hint, but other sites may name Microsoft too.
+    - from: Page
+      text: The form sends the email address and the password to intake-forms.example.
+      mark: proof
+      why: A page that calls itself Microsoft and gives the password to an unknown third site has no harmless explanation.
+    - from: Address
+      text: The domain was registered 6 days ago.
+      mark: hint
+      why: Most phishing domains are only days old. But every honest site was new once.
+    - from: Address
+      text: The page has a valid certificate, and the browser shows no warning.
+      mark: nothing
+      why: Anybody gets a certificate for free. It protects the way to the site, and says nothing about who runs it.
+    - from: Email
+      text: The email came from outside. Contoso's IT department sends such notes only from contoso.com.
+      mark: hint
+      why: It doesn't fit how your company works. Some companies do let a service provider write to their staff, so it isn't proof.
+  verdict: Malicious
+  actions:
+    - text: Block both domains and close the alert
+      why: The block is right as a later step, but it doesn't help Lee. The attacker has the password already.
+    - text: Reset Lee's password and revoke his sessions
+      best: true
+      why: Lee typed the password, so somebody else can sign in with it right now. Then check his sign-ins since 09:06, block both domains, and find out who else got the email.
+    - text: Isolate Lee's computer from the network
+      why: The page took a password. Nothing was downloaded or started, so the computer isn't the problem.
+    - text: Write to the sender and ask if the note is real
+      why: You would only ask the attacker, and show that you noticed.
+  explanation: >-
+    This is a fake Microsoft sign-in page. The form decides the case: it hands the password to a third site that has nothing to do with Microsoft.
+    The new domain and the wrong sender fit, but alone they would only be hints.
+    Lee has typed his password, so the account comes first and the block second.
+  socbox:
+    verdict: Malicious
+    text: SOC Box used the same proof as you. It typed a made-up password and saw where it went. The young domain only added a little.
+
+- id: staff-login
+  title: A new staff portal of a partner
+  alert:
+    name: Link reported by a user
+    user: priya.shah@contoso.com
+    sender: portal@fl-people.example
+    subject: Your access to the Fabrikam Logistics portal
+    time: "Tuesday, 13:20"
+    story: Priya works with Fabrikam Logistics, a real partner of Contoso. She didn't expect this email. She opened the page, but typed nothing.
+  clues:
+    - from: Page
+      text: The page shows the name Fabrikam Logistics. The address is signin.fl-people.example.
+      mark: hint
+      why: The address doesn't contain the partner's name. "fl" could be short for it, and many companies rent such portals under another name.
+    - from: Address
+      text: The partner's known website is fabrikam-logistics.example. It doesn't mention this portal.
+      mark: hint
+      why: It would be easy to clear the case if it did. But many companies don't write about their staff portals in public.
+    - from: Address
+      text: The domain was registered four years ago.
+      mark: hint
+      why: That speaks a little against an attack. But attackers also buy old domains or break into old sites.
+    - from: Page
+      text: The page says "Powered by Okta". It asks for a user name and a password, and sends them to its own address.
+      mark: nothing
+      why: Many companies use Okta for their sign-in. Fake pages copy that line as well, and also send the password to themselves.
+    - from: Email
+      text: Nobody else at Contoso got an email from this sender, now or before.
+      mark: hint
+      why: A first contact is worth a closer look. Priya may simply be the only person who needs the portal.
+  verdict: Uncertain
+  actions:
+    - text: Close it, because the domain is old and the page looks clean
+      why: Neither tells you who owns this address, and that is the open question. Finding nothing isn't the same as harmless.
+    - text: Reply to the email and ask if it is real
+      why: If it is an attack, the attacker answers. Never check a message through the message itself.
+    - text: Reset Priya's password and isolate her computer
+      why: She typed nothing and downloaded nothing. There is nothing to repair yet.
+    - text: Call the known contact at Fabrikam Logistics, and tell Priya not to sign in until then
+      best: true
+      why: One call through a number that you already have answers the only open question. If they don't know the portal, treat it as phishing.
+  explanation: >-
+    Here the right answer is that you don't know yet. The name on the page doesn't fit the address, and nobody expected the email.
+    But each of these clues has a normal explanation, and none of them is proof.
+    A good analyst writes down what is missing, and gets it: here, the word of the partner.
+  socbox:
+    verdict: Nothing Found
+    text: Here you can see more than SOC Box. It found a sign-in page on an old domain that names no big brand and sends the password nowhere else, so it stayed quiet. It can't know what the partner's real address is, or that Priya didn't expect the email.
+
+- id: human-check
+  title: A check before the document opens
+  alert:
+    name: Suspicious PowerShell command line
+    user: tom.becker@contoso.com
+    sender: office@riverbend-office.example
+    subject: Document 2291 for you
+    time: "Wednesday, 10:31"
+    story: Defender reports PowerShell on Tom's computer at 10:28. Tom says that he only wanted to read a document, and followed the steps on the page.
+  clues:
+    - from: Page
+      text: The button "I'm not a robot" puts a PowerShell command on the clipboard. The page doesn't show the command.
+      mark: proof
+      why: A real check never needs the clipboard. And a page that hides what you are going to paste wants to trick you.
+    - from: Page
+      text: The page asks the visitor to press Windows + R, Ctrl + V and Enter.
+      mark: proof
+      why: These keys start a program on the computer. No check for robots works like that.
+    - from: Page
+      text: The page says "Verify you are human".
+      mark: nothing
+      why: Thousands of honest sites show such a check. What the check asks for is what counts.
+    - from: Address
+      text: The domain was registered almost six years ago, and belongs to a small office supplier.
+      mark: nothing
+      why: Attackers like to put such pages on hacked honest sites. A good history doesn't clear the page.
+    - from: Logs
+      text: At 10:28, explorer.exe started powershell.exe with a hidden window. PowerShell then connected to files-edge.example.
+      mark: proof
+      why: The Run box belongs to explorer.exe, and the time and the address fit the page. So the command did run.
+  verdict: Malicious
+  actions:
+    - text: Isolate Tom's computer in Defender
+      best: true
+      why: Foreign code ran on it, and may be stealing data right now. Isolate first. Then collect the evidence, and reset Tom's passwords and revoke his sessions from a clean computer.
+    - text: Reset Tom's password on his computer
+      why: A password thief on the computer would read the new password too. Isolate first, then do it from a clean one.
+    - text: Block the domain and ask Tom to restart
+      why: The code has already run. A restart also destroys traces that are only in memory.
+    - text: Close it, because no file was downloaded
+      why: The command loads its code straight into memory. No file on the disk doesn't mean that nothing happened.
+  explanation: >-
+    This trick is called ClickFix. The page copies a command, and gets the visitor to paste and run it.
+    So the browser gives no warning, because the user starts the program.
+    The logs show that it worked here. That makes it an incident on a computer, not only a bad link.
+  socbox:
+    verdict: Malicious
+    text: SOC Box clicked the button and read its clipboard, which is proof. But it only sees the page. That the command ran on Tom's computer is only in the logs.
+
+- id: security-article
+  title: A page full of attack words
+  alert:
+    name: Web page with suspicious content
+    user: mia.olsen@contoso.com
+    sender: ""
+    subject: ""
+    time: "Wednesday, 15:05"
+    story: A web filter rule fired on the words "PowerShell" and "Verify you are human". Mia found the page with a search engine.
+  clues:
+    - from: Page
+      text: The page contains the words "Verify you are human", "Windows + R" and "PowerShell".
+      mark: hint
+      why: Attack pages use exactly these words, so the rule was right to look. But so does every article about the attack.
+    - from: Page
+      text: The page is a long text with an author. It explains the trick and how to protect a company.
+      mark: hint
+      why: Fake pages are short, because they want you to act and not to read. A copied article around a trap would still be possible.
+    - from: Page
+      text: Nothing on the page can be copied with a button, downloaded or filled in.
+      mark: proof
+      why: The trick needs a command on the clipboard, a file or a form. Without any of them, the page can't do what the rule fears.
+    - from: Page
+      text: The page names Microsoft, Google and Cloudflare.
+      mark: nothing
+      why: Writing about a company is normal. It would matter if the page acted as if it were that company.
+    - from: Logs
+      text: No program was started on Mia's computer in the ten minutes after the visit.
+      mark: hint
+      why: After a successful trick you would see PowerShell or a similar program here.
+  verdict: Harmless
+  actions:
+    - text: Isolate Mia's computer, to be on the safe side
+      why: It would stop her work without a reason. The page has nothing that could run.
+    - text: Close it as a false positive, and note which rule fired
+      best: true
+      why: The note helps whoever looks after the rule. If it fires on articles again and again, it should get better.
+    - text: Block the blog for everybody
+      why: Your colleagues learn from such pages. A block would do harm and protect nobody.
+    - text: Ask Mia to change her password
+      why: The page has no field to type a password into.
+  explanation: >-
+    This is an article about an attack, not the attack. The rule only looked for words, and both use the same ones.
+    The difference is what the page can do: there is no button that copies something, no file and no form.
+    Always ask what a page does, not only what it says.
+  socbox:
+    verdict: Nothing Found
+    text: SOC Box looks at what the page does as well, so the words alone gave it no points. It marks them in its picture, to show you where to look.
+
+- id: bonus-file
+  title: A shared file with a code
+  alert:
+    name: Unfamiliar sign-in properties
+    user: sam.ortiz@contoso.com
+    sender: hr@cedar-hr-docs.example
+    subject: Q4 bonus plan, please confirm
+    time: "Thursday, 09:26"
+    story: Sam got an email about a bonus plan. He says that he "only entered a code at Microsoft", and approved the sign-in on his phone.
+  clues:
+    - from: Page
+      text: The page promises a document, shows the code HXKD7TQPM, and sends the visitor to microsoft.com/devicelogin to enter it.
+      mark: proof
+      why: That page signs in the device that asked for the code. No document needs it, so the code can only be the one of somebody else's device.
+    - from: Way
+      text: The last page really belongs to Microsoft.
+      mark: nothing
+      why: That is what makes the trick work. The address is real, but the sign-in there is for the attacker.
+    - from: Page
+      text: The first page never asks for a password.
+      mark: nothing
+      why: It doesn't need one. The attacker gets the finished sign-in, not the password.
+    - from: Address
+      text: The domain was registered 41 days ago.
+      mark: hint
+      why: Young domains are more common in attacks. Alone, it wouldn't be enough.
+    - from: Logs
+      text: At 09:19, Sam's account signed in with the method "device code" from a country where Contoso has nobody.
+      mark: proof
+      why: It fits the page to the minute. This was the attacker's device, and the sign-in succeeded.
+  verdict: Malicious
+  actions:
+    - text: Do nothing, because Sam didn't give away his password
+      why: The attacker didn't need it. He is signed in as Sam already.
+    - text: Isolate Sam's computer
+      why: Nothing ran on it. The attacker is in the account, and works from his own device.
+    - text: Block microsoft.com/devicelogin on the proxy
+      why: Some honest devices need that page, and the sign-in has already happened. To block the method for most users, use a Conditional Access rule later.
+    - text: Revoke all of Sam's sessions, and look for new devices on his account
+      best: true
+      why: The attacker holds tokens, and those have to end. Attackers also add an own device to come back, so look for one. Then reset the password and check the mailbox.
+  explanation: >-
+    This is device code phishing. The code is made for devices without a keyboard, such as a TV or a meeting room screen.
+    Here the attacker started a sign-in, and Sam finished it for him on Microsoft's real page, MFA included.
+    So a good address and a good MFA don't protect against it. The first job is to end the sessions.
+  socbox:
+    verdict: Malicious
+    text: SOC Box knows this combination of a promised document, a code and the real sign-in page. It counts as proof even though the last page is honest.
+
+- id: new-shop
+  title: A shop that nobody knows
+  alert:
+    name: Visit to a newly registered domain
+    user: jo.martin@contoso.com
+    sender: nora@candle-corner.example
+    subject: The candles from the market
+    time: "Friday, 11:48"
+    story: Jo met the owner at a market on Saturday and gave her his email address. He wants to order candles for the office.
+  clues:
+    - from: Address
+      text: The domain was registered 10 days ago.
+      mark: hint
+      why: That is why the rule fired, and it is worth a look. But new shops have new domains.
+    - from: Address
+      text: The domain can't receive email, because it has no mail server.
+      mark: nothing
+      why: Many small sites start like that. It is odd for a shop that sends email, but her provider may send it for her.
+    - from: Page
+      text: The page names PayPal. It has no field for a password or a card number.
+      mark: hint
+      why: A page that asks for nothing can't steal anything. A fake shop would ask for a card early.
+    - from: Page
+      text: The page gives a name and a street, and the public business register has a shop with this name and street.
+      mark: hint
+      why: Anybody can write an address on a page. But the entry in the register makes a fake much less likely.
+    - from: Email
+      text: Jo expected this email. The name and the shop are the ones on the card from the market.
+      mark: proof
+      why: He met the owner, gave her his address himself, and has her card. That explains the email, the sender and the young shop at once.
+  verdict: Harmless
+  actions:
+    - text: Close it as a false positive, and write down why
+      best: true
+      why: The next analyst will see the same alert and find your reason. Jo may order his candles.
+    - text: Block all domains that are younger than 30 days
+      why: It is a decision for the whole company, not the first step for one candle shop. It would also stop many honest sites.
+    - text: Reset Jo's password
+      why: He didn't type one, and the page doesn't ask for one.
+    - text: Delete the email, and leave the domain blocked for a month
+      why: Waiting makes the domain older, but tells you nothing new. The facts to decide are here already.
+  explanation: >-
+    The only thing that speaks against this shop is its age. Everything else has a simple story: a person, a market and an entry in the register.
+    Young domains are common in attacks, so the rule is useful. But it asks a question, and it is not the answer.
+    Talking to the user answered it here.
+  socbox:
+    verdict: Nothing Found
+    text: SOC Box gave some points for the young domain, but not enough for a warning. It couldn't know about the market. That part was your job.
+
+- id: closed-door
+  title: A page that stays closed
+  alert:
+    name: Click on a link from a first-time sender
+    user: ana.costa@contoso.com
+    sender: service@parcel-forms.example
+    subject: Your parcel 77120 is waiting
+    time: "Friday, 16:10"
+    story: Ana clicked at 15:58. She wrote in the chat that there was "some form", and has been in a meeting since then.
+  clues:
+    - from: Page
+      text: SOC Box got the answer "Access denied" (HTTP 403), and no page.
+      mark: nothing
+      why: Phishing sites lock out scanners. Honest sites do that too, for example for visitors from some countries. You learn nothing about the page.
+    - from: Logs
+      text: Ana saw a form on this page, and SOC Box didn't.
+      mark: hint
+      why: The site treats visitors differently. It may be hiding something, or it may only dislike addresses of data centers.
+    - from: Address
+      text: The domain was registered 24 days ago.
+      mark: hint
+      why: It fits a wave of fake parcel notes. It would also fit a new honest service.
+    - from: Email
+      text: The email names no parcel company, and Ana didn't expect a parcel.
+      mark: hint
+      why: Fake parcel notes stay vague, because they go to everybody. Some honest ones are badly written, though.
+  verdict: Could not check
+  actions:
+    - text: Close it, because an error page is harmless
+      why: The error was only for SOC Box. Ana saw something else.
+    - text: Ask Ana now what she saw and typed, and look at her sign-ins since 15:58
+      best: true
+      why: She is the only one who has seen the page. If she typed a password, reset it and revoke her sessions at once. Then scan the link again from another network.
+    - text: Scan the link again ten times from the same address
+      why: The site has decided about this address. The answer will stay the same, and Ana's time is running.
+    - text: Isolate Ana's computer
+      why: She spoke of a form, not of a file. Ask her first. If she did start something, isolate the computer.
+  explanation: >-
+    Nobody on your team has seen this page, so you can't call it harmless or malicious.
+    Some clues don't look good, but they are about the email and the domain, not about the page.
+    Write "could not check", and treat the link as suspicious until somebody has seen the page.
+    In the meantime, the user is your best source.
+  socbox:
+    verdict: Could Not Check
+    text: SOC Box says the same, and gives points only for the young domain. This verdict is not an all-clear. It means that the work isn't done.
+
+- id: customer-portal
+  title: A login with three buttons
+  alert:
+    name: Password typed on an unknown site
+    user: eva.lind@contoso.com
+    sender: billing@alder-ledger.example
+    subject: Your invoice for December
+    time: "Monday, 10:02"
+    story: A rule fired because Eva typed a password on a page that also names Microsoft. Eva works in accounting.
+  clues:
+    - from: Page
+      text: The page has a password field, and a button "Sign in with Microsoft".
+      mark: nothing
+      why: Many business services offer both. The page doesn't act as if it were Microsoft, it carries its own name.
+    - from: Page
+      text: The form sends the password to app.alder-ledger.example, the site that is in the address bar.
+      mark: nothing
+      why: A login has to send the password to its own site. Fake pages may do the same, so it doesn't clear the page either.
+    - from: Way
+      text: The Microsoft button leads to login.microsoftonline.com. The app asks only for the name and the email address, and sends the visitor back to app.alder-ledger.example.
+      mark: hint
+      why: This is how a normal sign-in with Microsoft looks. An attack would ask for more, such as the mailbox, or lead back to a stranger.
+    - from: Address
+      text: The domain was registered more than nine years ago.
+      mark: hint
+      why: It speaks for an honest site, but only a little. Old domains get hacked too.
+    - from: Logs
+      text: Contoso has a contract with Alder Ledger, with this address in it. Eva has signed in there every week for a year.
+      mark: proof
+      why: The address is the known one, letter by letter. So Eva typed her password where it belongs.
+  verdict: Harmless
+  actions:
+    - text: Block app.alder-ledger.example until Alder Ledger has explained the page
+      why: Accounting would stand still, and there is nothing to explain.
+    - text: Reset Eva's password and revoke her sessions
+      why: She typed her Alder Ledger password at Alder Ledger. Nobody stole it.
+    - text: Remove the Alder Ledger app from Entra ID
+      why: It may only read the name and the email address. Without it, the Microsoft button stops working for everybody.
+    - text: Close it as a false positive, and suggest an exception for this address
+      best: true
+      why: The rule will fire again next week. An exception for this one address, not for all sites with that button, saves the time.
+  explanation: >-
+    This is the normal login of a service that Contoso pays for. The rule saw a password and the word "Microsoft" on a foreign address, which is also what a fake page looks like.
+    The difference is that this page uses its own name, and offers Microsoft only as one way to sign in.
+    What settles it is the contract with the exact address. Compare addresses letter by letter.
+  socbox:
+    verdict: Nothing Found
+    text: SOC Box saw a page with its own name that sends the password to itself, and gave no points. It doesn't know about the contract, so it can't say more than that.
+
+- id: invoice-page
+  title: An invoice that saves itself
+  alert:
+    name: Suspicious file saved by the browser
+    user: ben.fischer@contoso.com
+    sender: accounts@oakline-supplies.example
+    subject: Invoice 8841
+    time: "Monday, 14:37"
+    story: Ben opened the link, and Invoice_8841.zip landed in his Downloads folder. He found it strange and called you. He didn't open the file.
+  clues:
+    - from: Page
+      text: A script in the page builds the ZIP file by itself. No file comes over the network.
+      mark: hint
+      why: This is called HTML smuggling, and it gets files past mail and web filters. But some honest web apps build files in the browser too.
+    - from: File
+      text: The ZIP holds one file. Its name is Invoice_8841.pdf.js.
+      mark: proof
+      why: It is a script that acts like a PDF. Windows hides the last part of the name by default, so Ben would see "Invoice_8841.pdf". Nobody sends invoices like that.
+    - from: File
+      text: VirusTotal has no result for the file.
+      mark: nothing
+      why: Attackers make a new file for each wave, and then nobody knows it yet. Unknown isn't clean.
+    - from: Address
+      text: The domain was registered more than three years ago, and belongs to a real supplier of Contoso.
+      mark: nothing
+      why: The supplier may have been hacked. Warn them, over the phone.
+    - from: Logs
+      text: The file was saved at 14:33. No program has opened it, and wscript.exe never ran.
+      mark: hint
+      why: It says nothing about the file, but a lot about the damage. Scripts like this one run in wscript.exe, so it has most likely not started.
+  verdict: Malicious
+  actions:
+    - text: Tell Ben to open the file, to see if the invoice is real
+      why: Opening it is exactly what the attacker wants. Files get opened only in a sandbox.
+    - text: Delete the ZIP from Ben's computer, and block its hash and the page
+      best: true
+      why: The file is the danger, and it is still asleep. Keep a copy for the case. Then search all computers for the hash, and all mailboxes for the email.
+    - text: Isolate the computer and reset all of Ben's passwords
+      why: That is right as soon as the script has run. Here the logs and Ben both say that it hasn't.
+    - text: Close it, because VirusTotal doesn't know the file
+      why: No result only means that nobody has uploaded it. The name of the script says enough.
+  explanation: >-
+    The page builds a ZIP with a script inside that is dressed up as a PDF. That double name is the proof.
+    The page never sends the file over the network, so many filters don't see it.
+    Ben stopped in time. The logs confirm it, so you can remove the file and don't have to take his computer away.
+  socbox:
+    verdict: Malicious File Download
+    text: SOC Box caught the file, looked into the ZIP and found the script. It can't see whether Ben opened it. The logs can.
+
+- id: mail-viewer
+  title: A message that needs your mailbox
+  alert:
+    name: Unusual app consent in Microsoft Entra ID
+    user: kim.adler@contoso.com
+    sender: notice@encrypted-mail-viewer.example
+    subject: You have an encrypted message
+    time: "Tuesday, 11:20"
+    story: Kim clicked "Continue with Microsoft" and accepted what came up. She never typed a password, because she was signed in already.
+  clues:
+    - from: Way
+      text: The button leads to login.microsoftonline.com, the real sign-in of Microsoft.
+      mark: nothing
+      why: The address is real, but it only asks "May this app in?". What matters is which app it is and what it wants.
+    - from: Page
+      text: The app asks to read, change and send Kim's mail, and to keep that access when she is offline.
+      mark: hint
+      why: That is far more than one message needs. But honest mail programs ask for the same.
+    - from: Address
+      text: The page is on encrypted-mail-viewer.example. The app sends its visitors to another domain, mailviewer-app.example.
+      mark: hint
+      why: An honest product mostly stays under one name. It isn't a rule, though.
+    - from: Logs
+      text: The app has no verified publisher, and nobody else at Contoso uses it.
+      mark: hint
+      why: Small honest apps are often unverified too. It is a good reason to look closer.
+    - from: Logs
+      text: Five minutes after Kim's consent, the app read 1,400 of her messages and sent the same "encrypted message" to 60 of her contacts.
+      mark: proof
+      why: No mail viewer sends invitations in your name by itself. The app does what the attacker wants, and spreads.
+  verdict: Malicious
+  actions:
+    - text: Reset Kim's password and set up her MFA again
+      why: The app has its own permission and needs neither. It would keep reading her mail.
+    - text: Block login.microsoftonline.com
+      why: Nobody at Contoso could sign in any more. The bad part is the app, not Microsoft.
+    - text: Disable the app in Entra ID, and revoke its permissions
+      best: true
+      why: This cuts the access for Kim and for everybody else. Disable it and don't just delete it, or it can come back with the next consent. Then warn the 60 contacts and delete the emails.
+    - text: Wait until a threat feed lists the app
+      why: The logs show the damage already. A feed learns about an app only after others were hurt, and maybe never.
+  explanation: >-
+    This is consent phishing: nobody stole a password, but Kim gave a strange app the keys to her mailbox, on Microsoft's real page.
+    The page alone isn't proof, because honest mail programs ask for the same rights.
+    The logs decide it, because the app copied mail and sent the bait on.
+    A new password doesn't help here, so take the permission away from the app.
+  socbox:
+    verdict: Uncertain
+    text: Here you can see more than SOC Box. It noticed the wide permissions for an unknown app and said that a person has to look. The proof is in the logs of Microsoft 365, which it can't read.
+
+- id: expense-approval
+  title: An expense report to approve
+  alert:
+    name: Sign-in from an unusual address
+    user: noah.weber@contoso.com
+    sender: approvals@contoso-expenses.example
+    subject: Expense report 3307 needs your approval
+    time: "Wednesday, 08:55"
+    story: Noah signed in through the link at 08:47, and entered the number in his Authenticator app. He says that everything looked as usual, with Contoso's name on it.
+  clues:
+    - from: Address
+      text: The sign-in page is on login.contoso-expenses.example.
+      mark: hint
+      why: Anybody can register a domain with your company's name in it. Contoso signs in at login.microsoftonline.com, but some companies do use further domains.
+    - from: Page
+      text: The server answers with a header named x-ms-ests-server, and the page holds the program code of Microsoft's sign-in page.
+      mark: proof
+      why: Microsoft's own sign-in servers send that header. Under a foreign address it means that somebody stands in between and passes everything on.
+    - from: Page
+      text: The page shows Contoso's name, and the MFA number worked.
+      mark: nothing
+      why: The attacker shows the real page, so everything on it looks right and works.
+    - from: Address
+      text: The domain was registered 12 days ago.
+      mark: hint
+      why: It fits an attack that was prepared for Contoso. Alone, it proves nothing.
+    - from: Logs
+      text: The sign-in at 08:47 has "MFA passed". It came from a hosting company at 198.51.100.77, while Noah was in the office.
+      mark: proof
+      why: Noah's own sign-in should come from the address of the office. This one came through the attacker's server.
+  verdict: Malicious
+  actions:
+    - text: Revoke Noah's sessions and reset his password, then check his MFA methods
+      best: true
+      why: The attacker has the password and a session that is signed in, so both have to go. Look for new MFA methods and inbox rules as well, because attackers add them to come back.
+    - text: Only reset the password, because MFA protected the account
+      why: MFA was passed on too. The stolen session may go on without a password, so it has to be ended as well.
+    - text: Close it, because the sign-in passed MFA
+      why: This attack is made for accounts with MFA. "MFA passed" only shows that Noah helped without knowing it.
+    - text: Block the domain, and wait for the next strange sign-in
+      why: The attacker is in the account now. The block only protects those who haven't clicked yet.
+  explanation: >-
+    This is an attack with somebody in the middle, called AiTM. The attacker's server passes Microsoft's real page on to Noah, and his answers back to Microsoft.
+    So the password, the MFA and the look of the page were all real, and only the address was wrong.
+    At the end, the attacker keeps the session. That is why a new password alone isn't enough.
+  socbox:
+    verdict: Malicious
+    text: SOC Box saw Microsoft's server software answer under a foreign name, which is proof. The young domain added a little. That Noah's session was stolen is only in the logs.
