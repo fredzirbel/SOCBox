@@ -1,8 +1,8 @@
 """Multi-source IP enrichment for SOC Box.
 
 Given one or more IP addresses, gathers live reputation/geo/ASN data from the
-OSINT sources SOC analysts already pivot through - VirusTotal, AbuseIPDB,
-IPinfo, and (optionally) a local MaxMind GeoLite2 database - and builds the
+OSINT sources SOC analysts already pivot through - VirusTotal, AbuseIPDB
+and IPinfo - and builds the
 copyable OSINT links to the same tools. Each source is queried concurrently and
 degrades gracefully: a missing API key or a failed lookup yields a
 ``configured: false`` / ``error`` marker rather than breaking the whole result.
@@ -34,19 +34,22 @@ _MAX_WORKERS = 8
 _MAX_IPS = 50
 
 
+def _reason(problem: Exception) -> str:
+    """Say what went wrong. The text of an exception can hold addresses and keys."""
+    logger.debug("An IP source failed: %s", type(problem).__name__)
+    return "Timed out" if isinstance(problem, requests.exceptions.Timeout) else "No answer"
+
+
 def _vt_ip(ip: str, config: dict[str, Any], timeout: int) -> dict[str, Any]:
     """VirusTotal IP reputation (live ``last_analysis_stats``)."""
     key = get_api_key(config, "virustotal")
     if not key:
         return {"configured": False}
-    try:
-        resp = requests.get(
-            f"https://www.virustotal.com/api/v3/ip_addresses/{ip}",
-            headers={"x-apikey": key},
-            timeout=timeout,
-        )
-    except requests.exceptions.RequestException as exc:
-        return {"configured": True, "error": str(exc)}
+    resp = requests.get(
+        f"https://www.virustotal.com/api/v3/ip_addresses/{ip}",
+        headers={"x-apikey": key},
+        timeout=timeout,
+    )
     if resp.status_code == 404:
         return {"configured": True, "found": False}
     if resp.status_code != 200:
@@ -77,15 +80,12 @@ def _abuseipdb_ip(ip: str, config: dict[str, Any], timeout: int) -> dict[str, An
     key = get_api_key(config, "abuseipdb")
     if not key:
         return {"configured": False}
-    try:
-        resp = requests.get(
-            "https://api.abuseipdb.com/api/v2/check",
-            headers={"Key": key, "Accept": "application/json"},
-            params={"ipAddress": ip, "maxAgeInDays": 90},
-            timeout=timeout,
-        )
-    except requests.exceptions.RequestException as exc:
-        return {"configured": True, "error": str(exc)}
+    resp = requests.get(
+        "https://api.abuseipdb.com/api/v2/check",
+        headers={"Key": key, "Accept": "application/json"},
+        params={"ipAddress": ip, "maxAgeInDays": 90},
+        timeout=timeout,
+    )
     if resp.status_code != 200:
         return {"configured": True, "error": f"HTTP {resp.status_code}"}
 
@@ -108,13 +108,11 @@ def _abuseipdb_ip(ip: str, config: dict[str, Any], timeout: int) -> dict[str, An
 def _ipinfo_ip(ip: str, config: dict[str, Any], timeout: int) -> dict[str, Any]:
     """IPinfo ASN / org / geolocation (works without a token, richer with one)."""
     key = get_api_key(config, "ipinfo")
-    params = {"token": key} if key else {}
-    try:
-        resp = requests.get(
-            f"https://ipinfo.io/{ip}/json", params=params, timeout=timeout,
-        )
-    except requests.exceptions.RequestException as exc:
-        return {"configured": True, "error": str(exc)}
+    # Not as ?token=, which would be in every log and error text with the address
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    resp = requests.get(
+        f"https://ipinfo.io/{ip}/json", headers=headers, timeout=timeout,
+    )
     if resp.status_code != 200:
         return {"configured": True, "error": f"HTTP {resp.status_code}"}
 
@@ -131,37 +129,6 @@ def _ipinfo_ip(ip: str, config: dict[str, Any], timeout: int) -> dict[str, Any]:
         "timezone": data.get("timezone", ""),
         "link": f"https://ipinfo.io/{ip}",
     }
-
-
-def _maxmind_geo(ip: str, config: dict[str, Any]) -> dict[str, Any]:
-    """Local MaxMind GeoLite2 City lookup - only when a DB path is configured.
-
-    Optional and dependency-light: skipped unless ``geoip2`` is installed and
-    ``enrich.maxmind_db`` points at a GeoLite2-City.mmdb, so SOC Box never requires
-    the DB just to run the enricher.
-    """
-    db_path = (config.get("enrich", {}) or {}).get("maxmind_db", "")
-    if not db_path:
-        return {"configured": False}
-    try:
-        import geoip2.database  # optional dependency
-    except ImportError:
-        return {"configured": False, "error": "geoip2 not installed"}
-    try:
-        with geoip2.database.Reader(db_path) as reader:
-            r = reader.city(ip)
-            return {
-                "configured": True,
-                "found": True,
-                "city": r.city.name or "",
-                "country": r.country.iso_code or "",
-                "subdivision": (r.subdivisions.most_specific.name or "")
-                if r.subdivisions else "",
-                "latitude": r.location.latitude,
-                "longitude": r.location.longitude,
-            }
-    except Exception as exc:  # noqa: BLE001 - geo lookup must never break enrichment
-        return {"configured": True, "error": str(exc)}
 
 
 def osint_links(ip: str) -> list[dict[str, str]]:
@@ -212,11 +179,7 @@ def enrich_ip(ip: str, config: dict[str, Any]) -> dict[str, Any]:
             try:
                 result["sources"][name] = fut.result()
             except Exception as exc:  # noqa: BLE001
-                result["sources"][name] = {"configured": True, "error": str(exc)}
-
-    maxmind = _maxmind_geo(ip, config)
-    if maxmind.get("configured"):
-        result["sources"]["maxmind"] = maxmind
+                result["sources"][name] = {"configured": True, "error": _reason(exc)}
 
     result["osint_links"] = osint_links(ip)
     return result
@@ -249,6 +212,6 @@ def enrich_ips(ips: list[str], config: dict[str, Any]) -> list[dict[str, Any]]:
             try:
                 results[ip] = fut.result()
             except Exception as exc:  # noqa: BLE001
-                results[ip] = {"ip": ip, "valid": True, "error": str(exc)}
+                results[ip] = {"ip": ip, "valid": True, "error": _reason(exc)}
 
     return [results[ip] for ip in seen]
