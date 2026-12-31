@@ -18,6 +18,13 @@ services:
     build: .
     container_name: socbox
     init: true  # cleans up after the browsers that ended
+    security_opt:
+      # Docker's default profile plus what Chrome's sandbox needs, see docker/README.md
+      - seccomp=./docker/seccomp.json
+      - no-new-privileges:true
+    # Only for the start: hand the data folders to the normal user, then become it
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID, KILL]
     ports:
       # host 8080 -> container 8000 (8080 sidesteps Windows reserved ports)
       # 127.0.0.1 = only this computer. Set up single sign-on and turn off
@@ -41,6 +48,11 @@ services:
       # Password of the noVNC session. Empty = a random one at every start.
       # The app puts it into the viewer link by itself.
       - VNC_PASSWORD=${VNC_PASSWORD:-}
+      # 0 = open pages without Chrome's sandbox, for hosts that forbid user namespaces.
+      # Only on a machine you can throw away.
+      - SOCBOX_CHROME_SANDBOX=${SOCBOX_CHROME_SANDBOX:-1}
+      # More host names under which you open SOC Box, separated by commas
+      - SOCBOX_ALLOWED_HOSTS=${SOCBOX_ALLOWED_HOSTS:-}
       # Auth secrets (never bake into the image). In oidc mode the app refuses
       # to start unless the OIDC + session secrets are present. 1 = no sign-in,
       # which is fine while only this computer can reach the port (see above).
