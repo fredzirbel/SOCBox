@@ -43,6 +43,7 @@ from socbox.scanner import scan_url, shutdown_browser
 from socbox.visit import way_from
 from socbox.web import writeup
 from socbox.web.auth import (
+    HostMiddleware,
     SameOriginMiddleware,
     SecurityHeadersMiddleware,
     build_csp,
@@ -225,6 +226,7 @@ app.mount("/screenshots", StaticFiles(directory=str(_SCREENSHOT_DIR)), name="scr
 init_auth(app, _config)
 
 app.add_middleware(SameOriginMiddleware)
+app.add_middleware(HostMiddleware)
 
 # Security response headers (outermost: applies to every response, incl. auth
 # redirects/401s). Added after init_auth so it wraps the auth + session layers.
