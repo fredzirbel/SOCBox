@@ -4,7 +4,7 @@
 #
 # Quick start:
 #   1. Optional: put your API keys into a file named .env next to this one
-#      (see "Docker Compose" in the README)
+#      (see "Start it" in the README)
 #
 #   2. Run:  docker compose up --build
 #
