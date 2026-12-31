@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{% block title %}SOC Box - Practice{% endblock %}
+{% block scripts %}<script src="/static/practice.js?v={{ static_v }}" defer></script>{% endblock %}
+
+{% block content %}
+<h1>Practice</h1>
+<p class="lead">{{ cases | length }} made-up alerts. Look at the clues, decide what it is and what to do first, then compare with SOC Box. No link is opened, and nothing you choose is sent anywhere.</p>
+<ol class="cases" id="cases">
+    {% for case in cases %}
+    <li><a class="card" href="/practice/{{ case.id }}">
+        <img src="/static/practice/{{ case.id }}-1-plain.webp" alt="" loading="lazy" width="1000" height="625">
+        <h2>{{ case.title }}</h2>
+        <p class="note">Case {{ loop.index }}<span data-done="{{ case.id }}" hidden>, done</span></p>
+    </a></li>
+    {% endfor %}
+</ol>
+{% endblock %}

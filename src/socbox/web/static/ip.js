@@ -4,6 +4,8 @@
     const form = $("ip-form"), button = form.querySelector("button"), status = $("ip-status");
     const defangIp = (ip) => String(ip || "").replace(/\./g, "[.]").replace(/:/g, "[:]");
     const place = (...parts) => parts.filter(Boolean).join(", ");
+    const day = (iso) => Number.isNaN(Date.parse(iso)) ? iso : new Date(iso)
+        .toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
     const row = (name, value) => value === "" || value == null ? ""
         : `<div><span>${esc(name)}</span><b>${esc(value)}</b></div>`;
     const link = (url) => url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open</a>` : "";
@@ -15,16 +17,14 @@
     }
     const says = (level, words) => `<p class="v ${level}">${esc(words)}</p>`;
 
-    const virustotal = (s) => says(s.detections ? "bad" : "fine", `${s.detections || 0} of ${s.total_engines || 0} engines`) +
+    const virustotal = (s) => says(s.detections > 2 ? "bad" : s.detections ? "unsure" : "fine", `${s.detections || 0} of ${s.total_engines || 0} engines`) +
         row("Reputation", s.reputation) + row("AS owner", s.as_owner) + row("ASN", s.asn && `AS${s.asn}`) +
         row("Country", s.country) + row("Network", s.network) + link(s.link);
     const abuseipdb = (s) => says(s.confidence >= 50 ? "bad" : s.confidence ? "unsure" : "fine", `Abuse confidence: ${s.confidence || 0}%`) +
         row("Reports (90 days)", s.total_reports) + row("ISP", s.isp) + row("Usage", s.usage_type) + row("Domain", s.domain) +
-        row("Country", s.country) + row("Tor exit", s.is_tor ? "Yes" : "") + row("Last report", s.last_reported) + link(s.link);
+        row("Country", s.country) + row("Tor exit", s.is_tor ? "Yes" : "") + row("Last report", day(s.last_reported)) + link(s.link);
     const ipinfo = (s) => row("Organization", s.org) + row("Host name", s.hostname) + row("Location", place(s.city, s.region, s.country)) +
         row("Coordinates", s.loc) + row("Time zone", s.timezone) + link(s.link);
-    const maxmind = (s) => row("Location", place(s.city, s.subdivision, s.country)) +
-        row("Coordinates", s.latitude != null && s.longitude != null ? `${s.latitude}, ${s.longitude}` : "");
 
     const linkText = (r) => (r.osint_links || []).map((l) => `${l.name}: ${l.url}`);
 
@@ -46,7 +46,7 @@
         const links = (r.osint_links || []).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.name)}</a>`);
         return `<section class="card new">${head(copy(r.ip, "Copy") + copy(reportText(r), "Copy report"))}
             <div class="sources">${source("VirusTotal", s.virustotal, virustotal)}${source("AbuseIPDB", s.abuseipdb, abuseipdb)}
-            ${source("IPinfo", s.ipinfo, ipinfo, "Not available")}${s.maxmind && s.maxmind.configured !== false ? source("MaxMind", s.maxmind, maxmind) : ""}</div>
+            ${source("IPinfo", s.ipinfo, ipinfo, "Not available")}</div>
             ${links.length ? `<div class="actions">${links.join("")}${copy(linkText(r).join("\n"), "Copy links")}</div>` : ""}</section>`;
     }
 
@@ -65,4 +65,15 @@
         }
         button.disabled = false;
     });
+
+    // Only on the empty page
+    const example = $("example"), field = form.elements.text;
+    const offer = () => { example.hidden = field.value !== ""; };
+    example.addEventListener("click", () => {
+        field.value = example.dataset.text;
+        offer();
+        form.requestSubmit();
+    });
+    field.addEventListener("input", offer);
+    offer();
 })();

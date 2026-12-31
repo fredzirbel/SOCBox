@@ -11,8 +11,42 @@
 # pages. x11vnc binds to localhost and always wants a password: VNC_PASSWORD, or
 # a random one at every start. The app puts it into the viewer link. Keep port
 # 6080 on this computer or behind a VPN.
+#
+# Only the first block runs as root. Everything that touches a scanned page runs
+# as the normal user "socbox", and Chrome's sandbox has to work.
 # =============================================================================
 set -euo pipefail
+
+if [ "$(id -u)" = 0 ]; then
+    # On the host, these folders belong to root (Docker or an older SOC Box made them).
+    for folder in /app/screenshots /app/livetest-results; do
+        find "$folder" ! -user socbox -exec chown -h socbox:socbox {} + 2>/dev/null || true
+        as-user test -w "$folder" ||
+            echo "SOC Box can't write to $folder. Let user $(id -u socbox) write to it on the host." >&2
+    done
+    # A config folder that only its owner on the host may read: use a copy.
+    rm -rf /run/socbox/config
+    if ! as-user sh -c 'cat /app/config/*.yaml' >/dev/null 2>&1; then
+        cp -r /app/config /run/socbox/config
+        chown -R socbox:socbox /run/socbox/config
+    fi
+    exec as-user bash "$0"
+fi
+
+# --- Chrome's sandbox: no scan without it ------------------------------------
+if [ "${SOCBOX_CHROME_SANDBOX:-1}" = 0 ]; then
+    echo "WARNING: SOCBOX_CHROME_SANDBOX=0, Chrome opens hostile pages without its sandbox." >&2
+elif ! unshare --user --map-root-user --pid --net --fork chroot / true 2>/dev/null; then
+    cat >&2 <<'EOF'
+SOC Box did not start: Chrome's sandbox can't run in this container.
+Docker's default settings block it. Use "docker compose up", or download
+https://raw.githubusercontent.com/fredzirbel/socbox/main/docker/seccomp.json
+and add this to "docker run":  --security-opt seccomp=seccomp.json
+If that doesn't help, the host forbids user namespaces. SOCBOX_CHROME_SANDBOX=0
+starts SOC Box without the sandbox. Do that only on a machine you can throw away.
+EOF
+    exit 1
+fi
 
 DISPLAY_NUM="${DISPLAY_NUM:-:99}"
 XVFB_GEOMETRY="${XVFB_GEOMETRY:-1920x1080x24}"
@@ -38,7 +72,6 @@ done
 # --- VNC server: export the display, localhost-only --------------------------
 # VNC only looks at the first 8 characters of a password.
 export VNC_PASSWORD="${VNC_PASSWORD:-$(python -c 'import secrets; print(secrets.token_hex(4))')}"
-mkdir -p /run/socbox
 x11vnc -storepasswd "${VNC_PASSWORD}" /run/socbox/vncpass >/dev/null 2>&1
 vnc_args=(-display "${DISPLAY_NUM}" -forever -shared -localhost -bg -quiet -noxdamage
     -rfbauth /run/socbox/vncpass)

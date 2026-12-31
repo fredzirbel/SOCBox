@@ -9,8 +9,18 @@ from http.server import ThreadingHTTPServer
 import pytest
 from playwright.sync_api import sync_playwright
 
-from socbox import egress
+from socbox import egress, store
 from socbox.config import load_config
+from socbox.web import app as webapp
+
+webapp._config["allowed_hosts"] = ["testserver", "socbox.test"]
+
+
+@pytest.fixture(autouse=True)
+def _own_database(monkeypatch, tmp_path):
+    """Keep the scans of the tests away from the real ones."""
+    monkeypatch.setattr(store, "_db_path", None)
+    store.init(tmp_path / "socbox.db")
 
 
 def launch(chromium, **_):

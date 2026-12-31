@@ -22,7 +22,9 @@ buffers responses and stays compatible with the SSE streams.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import re
 import secrets
 from typing import Any
 from urllib.parse import urlparse
@@ -31,7 +33,7 @@ from authlib.integrations.starlette_client import OAuth
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse
+from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +133,58 @@ class AuthMiddleware:
         else:
             response = RedirectResponse(url="/login", status_code=302)
         await response(scope, receive, send)
+
+
+class HostMiddleware:
+    """Answer only requests for SOC Box's own address.
+
+    A hostile website can point its own name at this computer (DNS rebinding). The
+    browser then takes SOC Box for a part of that website and lets it read reports.
+    That needs a name, so every IP address is fine.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            hosts = Headers(scope=scope).getlist("host")
+            name = _host_name(hosts[0]) if len(hosts) == 1 else ""
+            if not _is_own_name(name):
+                message = (
+                    f'SOC Box doesn\'t answer to the name "{name}". If that is its address in '
+                    "your network, add the name to SOCBOX_ALLOWED_HOSTS, or to allowed_hosts "
+                    "in config/local.yaml, and start SOC Box again."
+                ) if name else "The request needs one valid Host header."
+                response: Any = PlainTextResponse(message, 421)
+                if _is_api_path(scope["path"]):
+                    response = JSONResponse({"error": message, "detail": message}, 421)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def _host_name(host: str) -> str:
+    """Return the name or address of a Host header without its port, "" if it is broken."""
+    match = re.fullmatch(r"(?:\[([0-9a-f:.]+)\]|([^\s:/@\[\]]+))(?::\d*)?", host.strip().lower())
+    return (match[1] or match[2]).removesuffix(".") if match else ""
+
+
+def _is_own_name(name: str) -> bool:
+    if not name:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    allowed = _cfg.get("allowed_hosts") or []
+    if isinstance(allowed, str):
+        allowed = allowed.split(",")
+    public = (_auth(_cfg).get("oidc") or {}).get("redirect_url") or ""
+    # Only the host counts, also if somebody writes a whole address there.
+    own = [str(host).split("//")[-1].split("/")[0] for host in [*allowed, public]]
+    return name in {"localhost", *map(_host_name, own)}
 
 
 class SameOriginMiddleware:

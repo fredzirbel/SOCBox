@@ -6,7 +6,8 @@ indicators of a scan. The small builders are shared with the KQL tool (``socbox.
 Tables and columns were checked against the schema pages on learn.microsoft.com in
 December 2026: UrlClickEvents, EmailUrlInfo, EmailEvents, DeviceNetworkEvents,
 DeviceFileEvents, DeviceProcessEvents, DeviceRegistryEvents, CloudAppEvents,
-EntraIdSignInEvents (it replaced AADSignInEventsBeta in October 2026), SigninLogs, AuditLogs.
+EntraIdSignInEvents (it replaced AADSignInEventsBeta in October 2026), SigninLogs,
+AADNonInteractiveUserSignInLogs, AuditLogs.
 """
 
 from __future__ import annotations
@@ -16,8 +17,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from socbox.models import RiskCategory, ScanReport
+from socbox.web.kql_lessons import lesson
 
 LOOKBACK = "7d"
+# Apps renew a sign-in without the user, and so does a thief with a stolen session. Those are
+# in the second table. isfuzzy: a workspace without that table still gives an answer.
+# Status, DeviceDetail and LocationDetails have other types there, so don't use them.
+SIGN_INS = "union isfuzzy=true SigninLogs, AADNonInteractiveUserSignInLogs"
 
 _SHELLS = (
     "powershell", "pwsh", "cmd", "mshta", "msiexec", "rundll32", "regsvr32", "wscript",
@@ -46,8 +52,14 @@ def kql_list(values: list[str]) -> str:
 
 
 def kql(name: str, description: str, query: str, platform: str = "Defender XDR") -> dict[str, str]:
-    """Build a query dict in the shape the UI expects."""
-    return {"name": name, "description": description, "query": query, "platform": platform}
+    """Build a query dict in the shape the UI expects, with its lesson."""
+    return {"name": name, "description": description, "query": query, "platform": platform,
+            **lesson(name)}
+
+
+def _sentinel(let: str) -> str:
+    """Where a query on Sentinel tables runs. *let* reads UrlClickEvents, a Defender table."""
+    return "Defender portal with Sentinel" if let else "Sentinel"
 
 
 # --- Builders, also used by the KQL tool -------------------------------------
@@ -155,19 +167,22 @@ def file_execution(test: str) -> dict[str, str]:
 def _new_signins(let: str, users: str) -> dict[str, str]:
     return kql(
         "Sign-ins From New Addresses",
-        "Successful sign-ins from IP addresses that the user didn't use in the 30 days before.",
-        f"{let}let Known = SigninLogs\n"
+        "IP addresses with successful sign-ins that the user didn't use in the 30 days before. "
+        "The column Type tells sign-ins by the user from those by apps in the background.",
+        f"{let}let Known = {SIGN_INS}\n"
         "| where TimeGenerated between (ago(37d) .. ago(7d))\n"
         f"| where UserPrincipalName in~ ({users}) and ResultType == \"0\"\n"
         "| distinct UserPrincipalName, IPAddress;\n"
-        "SigninLogs\n"
+        f"{SIGN_INS}\n"
         f"| where TimeGenerated > ago({LOOKBACK})\n"
         f"| where UserPrincipalName in~ ({users}) and ResultType == \"0\"\n"
         "| join kind=leftanti Known on UserPrincipalName, IPAddress\n"
-        "| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, Location, "
-        "UserAgent, RiskLevelDuringSignIn, SessionId\n"
-        "| sort by TimeGenerated desc",
-        "Sentinel",
+        "| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), "
+        "SignIns = count(), Apps = make_set(AppDisplayName, 20), "
+        "Browsers = make_set(UserAgent, 20), Risk = make_set(RiskLevelDuringSignIn), "
+        "Sessions = make_set(SessionId, 20) by UserPrincipalName, IPAddress, Location, Type\n"
+        "| sort by LastSeen desc",
+        _sentinel(let),
     )
 
 
@@ -221,7 +236,7 @@ def _mfa_changes(let: str, users: str) -> dict[str, str]:
         f"| where User in~ ({users})\n"
         "| project TimeGenerated, User, ActivityDisplayName, By, FromIP, ResultDescription\n"
         "| sort by TimeGenerated desc",
-        "Sentinel",
+        _sentinel(let),
     )
 
 

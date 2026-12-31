@@ -10,8 +10,11 @@
         const user = $("kql-user").value.trim();
         try {
             const data = await send(`/api/kql/${scan}?user=${encodeURIComponent(user)}`);
-            // The user changes only the text of the queries, not which ones there are.
-            data.kql_queries.forEach((q, i) => { $(`kql-${i}`).textContent = q.query; });
+            // The user changes the text of the queries and where they run, not which ones there are.
+            data.kql_queries.forEach((q, i) => {
+                $(`kql-${i}`).textContent = q.query;
+                $(`kql-at-${i}`).textContent = `- ${q.platform}`;
+            });
             $("kql-status").textContent = user ? "Filled in" : "Everybody who clicked";
         } catch {
             $("kql-status").textContent = "That didn't work";

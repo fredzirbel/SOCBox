@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
+import requests
+from fastapi.testclient import TestClient
+
 import socbox.enrich as enrich
+import socbox.web.app as app_module
+import socbox.web.auth as auth
 
 _CFG = {
     "api_keys": {"virustotal": "k", "abuseipdb": "k", "ipinfo": "k"},
@@ -94,3 +100,46 @@ def test_source_error_does_not_break_result(monkeypatch):
     r = enrich.enrich_ip("8.8.8.8", _CFG)
     assert r["sources"]["virustotal"] == {"configured": True, "error": "HTTP 503"}
     assert r["sources"]["abuseipdb"]["confidence"] == 85  # others still succeed
+
+
+@pytest.mark.parametrize("problem, words", [
+    (requests.exceptions.ConnectionError("https://ipinfo.io/8.8.8.8/json?token=hush"), "No answer"),
+    (requests.exceptions.ReadTimeout("token=hush"), "Timed out"),
+    (ValueError("token=hush"), "No answer"),
+])
+def test_keys_never_reach_the_client(monkeypatch, problem, words):
+    calls = []
+
+    def _fail(url, **kw):
+        calls.append((url, kw))
+        raise problem
+
+    monkeypatch.setattr(enrich.requests, "get", _fail)
+    keys = {"virustotal": "hush", "abuseipdb": "hush", "ipinfo": "hush"}
+    result = enrich.enrich_ip("8.8.8.8", {"api_keys": keys, "requests": {}})
+    assert "hush" not in str(result)
+    assert {s["error"] for s in result["sources"].values()} == {words}
+    # In the header, because addresses end up in logs
+    assert all("hush" not in url + str(kw.get("params")) for url, kw in calls)
+    assert any(kw["headers"].get("Authorization") == "Bearer hush" for _, kw in calls)
+
+
+@pytest.fixture
+def client(monkeypatch) -> TestClient:
+    monkeypatch.setitem(auth._cfg, "auth", {"mode": "disabled", "service_tokens": [], "oidc": {}})
+    return TestClient(app_module.app, raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize("address", ["/api/enrich/ip", "/api/tools/kql"])
+@pytest.mark.parametrize("body", ["[1]", '"x"', "null", "{", "", "{}"])
+def test_wrong_input_gets_a_clear_answer(client, address, body):
+    reply = client.post(address, content=body)
+    assert reply.status_code == 400 and "JSON object" in reply.json()["error"]
+
+
+def test_the_ip_page_reads_like_the_kql_page(client, monkeypatch):
+    monkeypatch.setattr(app_module, "enrich_ips", lambda ips, config: [{"ip": ip} for ip in ips])
+    reply = client.post("/api/enrich/ip", json={"text": "from [2001:db8::1]:443 at 12:30:45"})
+    assert reply.json()["results"] == [{"ip": "2001:db8::1"}]
+    reply = client.post("/api/enrich/ip", json={"text": "nothing"})
+    assert reply.status_code == 400 and "no IP address" in reply.json()["error"]

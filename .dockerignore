@@ -14,5 +14,7 @@ build/
 .coverage
 htmlcov/
 screenshots/
+livetest-results/
+.env
 config/local.yaml
 *.md

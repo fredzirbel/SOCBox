@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import time
+
+import pytest
+
+from socbox.config import load_config
 from socbox.web.kql import (
     classify_indicators,
     generate,
@@ -61,3 +66,66 @@ def test_generate_from_text_wraps_everything():
     assert set(out) == {"indicators", "queries"}
     assert out["indicators"]["ips"] == ["8.8.8.8"]
     assert out["queries"]
+
+
+@pytest.mark.parametrize("text, ips", [
+    ("198.51.100.7:443", ["198.51.100.7"]),
+    ("[2001:db8::1]:443 and (8.8.8.8).", ["2001:db8::1", "8.8.8.8"]),
+    ("http://198.51.100.9:8080/a", ["198.51.100.9"]),
+    ("https://[2001:db8::7]:8443/x", ["2001:db8::7"]),
+    ("https://www.abuseipdb.com/check/8.8.8.8", ["8.8.8.8"]),
+    ("fe80::1%eth0, ::1; 2606:4700:4700::1111 ::ffff:1.2.3.4",
+     ["fe80::1", "::1", "2606:4700:4700::1111", "::ffff:1.2.3.4"]),
+    ("source:2001:db8::1 ip=9.9.9.9 10.0.0.0/8", ["2001:db8::1", "9.9.9.9", "10.0.0.0"]),
+    ("at 12:30:45 from aa:bb:cc:dd:ee:ff or 00:11:22:33:44:55:66:77", []),
+    ("version 1.2.3.4, v1.2.3.4, 1.2.3.4.5, Chrome/120.0.0.0, 999.1.1.1", []),
+    ("https://cdn.example.com/jquery/3.4.1.2/x.js", []),
+    ("std::deque Foo::Add ::", []),
+])
+def test_finds_whole_ips_and_nothing_else(text, ips):
+    assert classify_indicators(text)["ips"] == ips
+
+
+def test_file_names_are_no_domains_unless_somebody_defanged_them():
+    found = classify_indicators("invoice.zip setup.py readme.md, evil[.]zip https://x.zip/ b.zip/a")
+    assert set(found["domains"]) == {"evil.zip", "x.zip", "b.zip"}
+
+
+def test_wrapped_links_are_unpacked():
+    found = classify_indicators("https://nam02.safelinks.protection.outlook.com/"
+                                "?url=https%3A%2F%2Fevil.com%2Fa&data=05")
+    assert found["urls"] == ["https://evil.com/a"] and found["domains"] == ["evil.com"]
+
+
+def _hunted(text: str) -> dict[str, str]:
+    return {q["name"]: q["query"] for q in generate_from_text(text, load_config())["queries"]}
+
+
+def test_a_link_on_a_shared_site_is_hunted_by_itself():
+    for link in ("docs.google.com/forms/d/abc", "app.box.com/s/1"):
+        queries = _hunted(f"https://{link}")
+        for name in ("URL Clicks (Safe Links)", "Email Delivery"):
+            assert f'has_any ("{link}")' in queries[name]
+        # A connection shows only the host
+        assert f'RemoteUrl has_any ("{link.partition("/")[0]}")' in queries["Endpoint Connections"]
+
+
+@pytest.mark.parametrize("text, host", [
+    ("https://x.github.io/a", "x.github.io"), ("https://y.pages.dev/", "y.pages.dev"),
+    ("docs.google.com", "docs.google.com"), ("https://docs.google.com/", "docs.google.com"),
+    ("login.evil.com", "login.evil.com"), ("https://login.evil.com/a", "evil.com"),
+])
+def test_what_is_hunted_for_a_host(text, host):
+    queries = _hunted(text)
+    for name in ("URL Clicks (Safe Links)", "Email Delivery", "Endpoint Connections"):
+        assert f'has_any ("{host}")' in queries[name]
+
+
+@pytest.mark.parametrize("text", [
+    "1." * 100_000, "a:" * 100_000, "a@" * 100_000, "[" * 200_000, "a[.]b" * 40_000,
+    "a@" + "." * 200_000, "2001:db8::1 " * 16_000, "https://a.com" + "/1.1.1.1" * 20_000,
+])
+def test_hostile_text_is_read_quickly(text):
+    start = time.monotonic()
+    classify_indicators(text)
+    assert time.monotonic() - start < 3

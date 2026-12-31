@@ -32,7 +32,6 @@ def client(monkeypatch):
     monkeypatch.setitem(webapp._config.setdefault("ratelimit", {}), "scan_per_minute", 1000)
     monkeypatch.setattr(webapp, "scan_url", scan_url)
     monkeypatch.setattr(webapp, "_resolve_ip", lambda url: "")
-    monkeypatch.setattr(webapp, "_save_cache", lambda: None)
     monkeypatch.setattr(webapp, "_scans", {})
     monkeypatch.setattr("socbox.netguard.resolve_host", lambda host: "93.184.216.34")
     webapp.limiter.reset()
@@ -69,7 +68,7 @@ def test_the_alert_stays_with_the_scan(client) -> None:
     }
     assert data["route"] == "home address"
     entry = webapp._scans[data["scan_id"]]
-    [saved] = webapp._deserialize_scans(webapp._serialize_scans()).values()
+    [saved] = webapp._deserialize_scans([webapp._serialize_scan(entry)]).values()
     assert (saved["alert"], saved["route"]) == (entry["alert"], entry["route"])
     page = client.get(f"/results/{data['scan_id']}").text
     assert "Unpacked from" in page and "jane@contoso.com" in page

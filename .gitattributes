@@ -3,3 +3,4 @@
 # with "set: pipefail: invalid option name". Force LF regardless of git config.
 *.sh text eol=lf
 entrypoint.sh text eol=lf
+docker/as-user text eol=lf

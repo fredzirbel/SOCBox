@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs a command as the normal user "socbox", also when root calls it:
+#   as-user COMMAND ...
+# A link to this file, such as socbox-livetest, runs the program of that name.
+name="${0##*/}"
+[ "$name" = as-user ] || set -- "/usr/local/bin/$name" "$@"
+
+[ "$(id -u)" = 0 ] || exec "$@"
+export HOME=/home/socbox
+exec setpriv --reuid=socbox --regid=socbox --clear-groups --no-new-privs "$@"

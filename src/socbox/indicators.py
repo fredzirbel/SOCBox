@@ -108,6 +108,16 @@ def collect(
     return found.rows()
 
 
+def block_target(url: str, config: dict[str, Any]) -> tuple[str, str] | None:
+    """Return kind and value of what to block for one link, as in ``collect``.
+
+    None if the link has no part of its own, such as a page of a known brand.
+    """
+    found = _Found(config)
+    found.address(url, "")
+    return next(iter(found.notes), None)
+
+
 class _Found:
     """Collects indicators, with all notes about the same value on one row."""
 
