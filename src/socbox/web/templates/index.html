@@ -18,16 +18,15 @@
 
 {% if recent_scans %}
 <section class="card">
-    <h2>Recent Scans</h2>
+    <div class="head"><h2>Recent Scans</h2><a href="/compare" class="copy">You vs SOC Box</a></div>
     <table class="scans">
         <thead><tr><th>URL</th><th>Verdict</th><th>Confidence</th><th>Report</th></tr></thead>
         <tbody>
             {% for entry in recent_scans %}
-            {% set r = entry.report %}
             <tr>
-                <td class="url mono">{{ r.url | defang | truncate(160, true, "...") }}</td>
-                <td class="v {{ level(r) }}">{{ r.risk_category.value }}</td>
-                <td>{% if r.confidence %}{{ "%.0f" | format(r.confidence) }}%{% else %}-{% endif %}</td>
+                <td class="url mono">{{ entry.url | defang | truncate(160, true, "...") }}</td>
+                <td class="v {{ level(entry) }}">{{ entry.risk_category.value }}</td>
+                <td>{% if entry.confidence is number and entry.confidence %}{{ "%.0f" | format(entry.confidence) }}%{% else %}-{% endif %}</td>
                 <td><a href="/results/{{ entry.scan_id }}" class="copy">View<span class="sr-only"> report {{ loop.index }}</span></a></td>
             </tr>
             {% endfor %}

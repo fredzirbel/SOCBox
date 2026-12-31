@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
 import socbox.web.app as webapp
 import socbox.web.auth as auth
+from socbox.config import load_config
 from socbox.web.escalation import _kql_str
 
 client = TestClient(webapp.app, base_url="http://socbox.test")
@@ -14,10 +17,9 @@ BULK = {"bulk_id": "0123456789ab", "urls": ["https://a.test"], "results": [None]
 
 
 @pytest.fixture(autouse=True)
-def _open(monkeypatch, tmp_path):
+def _open(monkeypatch):
     monkeypatch.setitem(auth._cfg, "auth", {"mode": "dev"})
-    monkeypatch.setattr(webapp, "_BULK_CACHE_FILE", tmp_path / "bulk.json")
-    monkeypatch.setattr(webapp, "_bulk_scans", {})
+    monkeypatch.setitem(auth._cfg, "allowed_hosts", ["socbox.test", "soc.corp.test", "backend"])
 
 
 @pytest.mark.parametrize("headers", [
@@ -55,6 +57,45 @@ def test_the_public_address_of_the_sign_in_counts_as_own(monkeypatch) -> None:
     assert client.post("/api/bulk", json=BULK, headers=headers).status_code == 200
 
 
+@pytest.mark.parametrize(("host", "status"), [
+    ("localhost:8080", 200), ("LOCALHOST.", 200), ("127.0.0.1:8000", 200), ("192.168.1.20", 200),
+    ("[::1]:8000", 200), ("[fe80::1]", 200), ("SOCBox.Test:8102", 200), ("backend.", 200),
+    ("evil.test", 421), ("127.0.0.1.evil.test", 421), ("localhost.evil.test", 421),
+    ("socbox.test.evil.test", 421), ("[::1].evil.test", 421), ("user@localhost", 421),
+    ("", 421), (":8000", 421), (".", 421),
+])
+@pytest.mark.parametrize("path", ["/", "/health", "/api/bulk/x", "/static/style.css"])
+def test_only_its_own_address_gets_an_answer(host, status, path) -> None:
+    answer = client.get(path, headers={"Host": host})
+    if status == 421:
+        assert answer.status_code == 421
+        assert "SOCBOX_ALLOWED_HOSTS" in answer.text or "Host header" in answer.text
+    else:
+        assert answer.status_code == (404 if path == "/api/bulk/x" else 200)
+
+
+def test_a_request_without_a_host_is_refused() -> None:
+    sent = []
+
+    async def send(message) -> None:
+        sent.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""}
+    asyncio.run(auth.HostMiddleware(None)(scope, None, send))
+    assert sent[0]["status"] == 421
+
+
+def test_more_names_come_from_the_settings(monkeypatch) -> None:
+    monkeypatch.setenv("SOCBOX_ALLOWED_HOSTS", " Box.lan:8080, https://soc.example.com/ ,")
+    monkeypatch.setitem(auth._cfg, "allowed_hosts", load_config()["allowed_hosts"])
+    monkeypatch.setitem(auth._cfg, "auth", {
+        "mode": "dev", "oidc": {"redirect_url": "https://sso.example.com:8443/auth/callback"},
+    })
+    for host, status in (("box.lan", 200), ("box.lan:9", 200), ("soc.example.com", 200),
+                         ("sso.example.com", 200), ("socbox.test", 421)):
+        assert client.get("/bulk", headers={"Host": host}).status_code == status
+
+
 def test_reading_pages_from_a_link_still_works() -> None:
     assert client.get("/bulk", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
 
@@ -73,7 +114,7 @@ def test_the_api_takes_only_json() -> None:
 ])
 def test_bulk_sessions_with_strange_ids_are_refused(change) -> None:
     assert client.post("/api/bulk", json={**BULK, **change}).status_code == 400
-    assert not webapp._bulk_scans
+    assert webapp.store.is_empty("bulk_sessions")
 
 
 def test_a_bulk_session_keeps_only_what_the_page_needs() -> None:

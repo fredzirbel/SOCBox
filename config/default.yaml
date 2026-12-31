@@ -26,8 +26,7 @@ notifications:
 #
 # SECURITY: the noVNC viewer is a live, controllable browser pointed at
 # malicious pages. It MUST sit behind API auth / SSO (item #6) or a VPN before
-# any network exposure. The vnc_password + per-scan session token are a v1
-# guard, not a substitute for that.
+# any network exposure. The vnc_password is a v1 guard, not a substitute for that.
 interactive:
   enabled: false
   # Base URL the *analyst's browser* uses to reach the noVNC viewer. Defaults to
@@ -81,6 +80,16 @@ auth:
     scopes: "openid email profile"
     # Public URL the IdP redirects back to, e.g. https://socbox.internal/auth/callback
     redirect_url: ""
+
+# Names that SOC Box may be opened with, such as [socbox.lan]. localhost, IP addresses
+# and the host of auth.oidc.redirect_url always work. All other names are refused, so
+# that a hostile website can't point its own name at SOC Box and read your reports.
+# Also: env SOCBOX_ALLOWED_HOSTS, separated by commas.
+allowed_hosts: []
+
+# Scans, their pictures and bulk sessions are deleted after so many days. 0 = never.
+storage:
+  keep_days: 90
 
 # ── SSRF guard ───────────────────────────────────────────────────────────────
 # Block scans whose target resolves to a private / loopback / link-local /

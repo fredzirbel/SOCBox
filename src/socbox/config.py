@@ -153,8 +153,15 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
         config["egress"] = {**(config.get("egress") or {}), "upstream_proxy": upstream}
     parse_upstream((config.get("egress") or {}).get("upstream_proxy", ""))
 
+    # Names that SOC Box may be opened with
+    hosts = os.getenv("SOCBOX_ALLOWED_HOSTS", "")
+    if hosts.strip():
+        config["allowed_hosts"] = [host.strip() for host in hosts.split(",") if host.strip()]
+
     _overlay_auth_secrets(config)
     _validate_scoring_config(config)
+    if config.get("storage"):
+        _require_numeric(config["storage"], "keep_days", min_value=0.0)
 
     return config
 

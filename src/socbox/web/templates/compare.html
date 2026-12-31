@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "_verdict.html" import level %}
+
+{% block title %}SOC Box - You vs SOC Box{% endblock %}
+
+{% block content %}
+<h1>You vs SOC Box</h1>
+{% if rows %}
+<p class="lead">{{ summary }}</p>
+<section class="card">
+    <table class="scans compare">
+        <thead><tr><th>URL</th><th>You</th><th>SOC Box</th><th>Score</th><th>Scanned</th><th>Result</th><th>Report</th></tr></thead>
+        <tbody>
+            {% for row in rows %}
+            {% set apart = row.match in ("Missed attack", "False alarm") %}
+            <tr>
+                <td class="url"><span class="mono">{{ row.url | defang | truncate(120, true, "...") }}</span>
+                    {% if apart %}<div class="note">{% if row.clue %}Strongest clue: {{ row.clue | truncate(240, true, "...") }}{% else %}{{ "SOC Box found no clue." if row.match == "Missed attack" else "The report shows the reason." }}{% endif %}</div>{% endif %}
+                    {% if apart and row.note %}<div class="note">Your note: {{ row.note | truncate(240, true, "...") }}</div>{% endif %}</td>
+                <td data-name="You">{{ row.conclusion }}</td>
+                <td data-name="SOC Box" class="v {{ level(row) }}">{{ row.risk_category.value }}</td>
+                <td data-name="Score">{% if row.score is number %}{{ "%.0f" | format(row.score) }}{% else %}-{% endif %}</td>
+                <td class="day">{{ (row.created_at or "-") | string | truncate(10, true, "") }}</td>
+                <td>{% if apart %}<b>{{ row.match }}</b>{% else %}{{ row.match }}{% endif %}</td>
+                <td><a href="/results/{{ row.scan_id }}" class="copy">View<span class="sr-only"> report {{ loop.index }}</span></a></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% else %}
+<p class="lead">Nothing to compare yet. Open a report, and choose "True positive", "Benign true positive" or "False positive" under Escalation. The scan then shows up here, next to what SOC Box said.</p>
+<div class="actions"><a href="/" class="pill">Scan a URL</a></div>
+{% endif %}
+<section class="card">
+    <h2>How to read this</h2>
+    <ul class="why">
+        <li>Missed attack: you say true positive, SOC Box says Nothing Found.</li>
+        <li>False alarm: you say false positive, SOC Box says Malicious.</li>
+        <li>Open: SOC Box says Uncertain, Suspicious File Download or Could Not Check. That means "have a look", so it is neither right nor wrong.</li>
+        <li>Benign true positive: the alert was right, but harmless, such as a phishing test. SOC Box can't know that it was a test, so Malicious counts as agreement. Nothing Found counts as open, because no harm was missed.</li>
+    </ul>
+</section>
+{% endblock %}

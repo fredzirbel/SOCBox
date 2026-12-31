@@ -7,10 +7,8 @@ import json
 import logging
 import os
 import re
-import secrets
-import tempfile
+import sqlite3
 import threading
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -41,8 +39,9 @@ from socbox.models import RiskCategory, ScanReport
 from socbox.netguard import target_block_reason
 from socbox.scanner import scan_url, shutdown_browser
 from socbox.visit import way_from
-from socbox.web import writeup
+from socbox.web import compare, writeup
 from socbox.web.auth import (
+    HostMiddleware,
     SameOriginMiddleware,
     SecurityHeadersMiddleware,
     build_csp,
@@ -95,10 +94,13 @@ _scan_executor = ThreadPoolExecutor(
 async def _lifespan(app: FastAPI):
     """FastAPI lifespan handler for startup/shutdown tasks.
 
+    While it runs: delete old scans, at the start and then every day.
     On shutdown: close all persistent Playwright browsers across worker
     threads and shut down the executor pool.
     """
+    cleaning = asyncio.create_task(_clean_up_daily())
     yield
+    cleaning.cancel()
     # Shutdown: close all browsers (shutdown_browser is thread-safe now)
     try:
         shutdown_browser()
@@ -226,34 +228,27 @@ app.mount("/screenshots", StaticFiles(directory=str(_SCREENSHOT_DIR)), name="scr
 init_auth(app, _config)
 
 app.add_middleware(SameOriginMiddleware)
+app.add_middleware(HostMiddleware)
 
 # Security response headers (outermost: applies to every response, incl. auth
 # redirects/401s). Added after init_auth so it wraps the auth + session layers.
 app.add_middleware(SecurityHeadersMiddleware, csp=build_csp(_config))
 
 # ---------------------------------------------------------------------------
-# In-memory scan store with disk-backed cache
+# Scans: in the database, the recent ones also in memory
 # ---------------------------------------------------------------------------
 _scans: dict[str, dict[str, Any]] = {}
-_bulk_scans: dict[str, dict[str, Any]] = {}
 _scans_lock = threading.RLock()
-_bulk_scans_lock = threading.RLock()
+_MAX_IN_MEMORY = 100
 _ID = re.compile(r"[0-9a-f]{12}")  # of a scan or a bulk session
+_DB_PATH = _SCREENSHOT_DIR / "socbox.db"
+# Where SOC Box kept them before it had the database
 _CACHE_FILE = _SCREENSHOT_DIR / "scan_cache.json"
 _BULK_CACHE_FILE = _SCREENSHOT_DIR / "bulk_cache.json"
-_DB_PATH = _SCREENSHOT_DIR / "socbox.db"  # durable scans + dispositions
-_CACHE_TTL = 86400  # 24 hours in seconds
 _MAX_BULK = 50  # links in one batch
 _MAX_BULK_URL = 10_000
 
 logger = logging.getLogger(__name__)
-
-
-def _serialize_scans() -> list[dict]:
-    """Convert the in-memory scan store to JSON-serialisable dicts."""
-    with _scans_lock:
-        entries = list(_scans.values())
-    return [_serialize_scan(entry) for entry in entries]
 
 
 def _serialize_scan(entry: dict[str, Any]) -> dict[str, Any]:
@@ -276,7 +271,7 @@ def _serialize_scan(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
-    """Rebuild the in-memory scan store from cached JSON dicts.
+    """Rebuild scans from their JSON dicts. One that is damaged is left out.
 
     Args:
         entries: List of serialised scan entry dicts from disk.
@@ -294,13 +289,6 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
         ThreatClassification,
     )
 
-    # Build reverse lookup for enums
-    _rc_map = {e.value: e for e in RiskCategory}
-    # Legacy compatibility for cached scans from before the scoring overhaul
-    _rc_map["Safe"] = RiskCategory.NOTHING_FOUND
-    _rc_map["Suspicious"] = RiskCategory.UNCERTAIN
-    _rc_map["Likely Phishing"] = RiskCategory.UNCERTAIN
-    _rc_map["Confirmed Phishing"] = RiskCategory.MALICIOUS
     _as_map = {e.value: e for e in AnalyzerStatus}
 
     scans = {}
@@ -350,7 +338,7 @@ def _deserialize_scans(entries: list[dict]) -> dict[str, dict[str, Any]]:
             report = ScanReport(
                 url=rd["url"],
                 overall_score=rd["overall_score"],
-                risk_category=_rc_map.get(rd["risk_category"], RiskCategory.COULD_NOT_CHECK),
+                risk_category=compare.category(rd["risk_category"]),
                 confidence=rd.get("confidence", 50.0),
                 analyzer_results=analyzer_results,
                 feed_results=feed_results,
@@ -399,62 +387,78 @@ def _old_path(report: dict[str, Any]) -> list[dict[str, str]]:
     ])
 
 
-def _prune_expired(scans: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Remove scan entries older than the cache TTL.
-
-    Args:
-        scans: The scan store dict.
-
-    Returns:
-        A new dict with only non-expired entries.
-    """
-    now = datetime.now(timezone.utc)
-    pruned = {}
-    for scan_id, entry in scans.items():
-        ts = entry["report"].timestamp
-        try:
-            scan_time = datetime.fromisoformat(ts)
-            if (now - scan_time).total_seconds() < _CACHE_TTL:
-                pruned[scan_id] = entry
-        except (ValueError, TypeError):
-            pruned[scan_id] = entry  # Keep entries with unparseable timestamps
-    return pruned
-
-
-def _load_cache() -> None:
-    """Load scan results from the cache file on disk.
-
-    Populates ``_scans`` with entries that are still within the TTL window.
-    Silently ignores missing or corrupt cache files.
-    """
-    global _scans
+def _open_store() -> None:
+    """Open the database, and import what older versions kept in files."""
     try:
         store.init(_DB_PATH)
-        entries = store.load_entries()
-        # One-time migration: import any legacy JSON cache into SQLite.
-        if not entries and _CACHE_FILE.exists():
-            entries = json.loads(_CACHE_FILE.read_text(encoding="utf-8"))
-            store.save_entries(entries)
-        with _scans_lock:
-            _scans = _prune_expired(_deserialize_scans(entries))
-        logger.info("Loaded %d scan(s) from store.", len(_scans))
+        if store.is_empty("scans"):
+            entries = _read_list(_CACHE_FILE)
+            store.save_entries([e for e in entries if _deserialize_scans([e])])
+        if store.is_empty("bulk_sessions"):
+            for session in _read_list(_BULK_CACHE_FILE):
+                try:
+                    session = _clean_bulk(session)
+                    store.save_bulk(session, session["created"])
+                except _InputError:
+                    continue
     except Exception as exc:
-        logger.warning("Failed to load scan store: %s", exc)
+        logger.warning("Failed to open the scan store: %s", exc)
 
 
-def _save_cache() -> None:
-    """Persist the current scan store to disk atomically.
-
-    Prunes expired entries first, then writes to a temporary file and
-    renames to avoid corruption on crash.
-    """
-    global _scans
+def _read_list(path: Path) -> list[dict[str, Any]]:
+    """Return the objects of a JSON file, [] if there is none or it is damaged."""
     try:
-        with _scans_lock:
-            _scans = _prune_expired(_scans)
-        store.save_entries(_serialize_scans())
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+
+
+def _remember(entry: dict[str, Any]) -> None:
+    with _scans_lock:
+        _scans[entry["scan_id"]] = entry
+        while len(_scans) > _MAX_IN_MEMORY:
+            del _scans[next(iter(_scans))]  # the oldest one
+
+
+def _find_scan(scan_id: str) -> dict[str, Any] | None:
+    """Return a scan, no matter how old it is. None if there is none, or it is damaged."""
+    with _scans_lock:
+        if scan_id not in _scans:
+            entry = store.load_entry(scan_id)
+            for found in _deserialize_scans([entry] if entry else []).values():
+                _remember(found)
+        return _scans.get(scan_id)
+
+
+def _save_scan(entry: dict[str, Any]) -> None:
+    """Write one scan to the database. Without it, the scan still lives in memory."""
+    try:
+        store.save_entries([_serialize_scan(entry)])
     except Exception as exc:
-        logger.warning("Failed to save scan store: %s", exc)
+        logger.warning("Failed to save scan %s: %s", entry["scan_id"], exc)
+
+
+def _clean_up() -> None:
+    """Delete scans, their pictures and bulk sessions after the days that the settings say."""
+    days = (_config.get("storage") or {}).get("keep_days", 90)
+    if not days:
+        return
+    deleted = store.delete_old(days, _SCREENSHOT_DIR)
+    with _scans_lock:
+        for scan_id in deleted:
+            _scans.pop(scan_id, None)
+    if deleted:
+        logger.info("Deleted %d scan(s) older than %g days.", len(deleted), days)
+
+
+async def _clean_up_daily() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(_clean_up)
+        except Exception as exc:
+            logger.warning("Cleaning up failed: %s", exc)
+        await asyncio.sleep(86400)
 
 
 def _run_scan(url: str, alert: dict[str, str]) -> dict[str, Any]:
@@ -488,14 +492,13 @@ def _store_report(scan_id: str, report: ScanReport, alert: dict[str, str]) -> di
         "alert": alert,
         "route": egress.route(),
     }
-    with _scans_lock:
-        _scans[scan_id] = entry
-    _save_cache()
+    _remember(entry)
+    _save_scan(entry)
     return entry
 
 
 # ---------------------------------------------------------------------------
-# Bulk scan session cache
+# Bulk scan sessions
 # ---------------------------------------------------------------------------
 
 
@@ -545,64 +548,7 @@ def _clean_bulk_result(result: Any) -> dict[str, Any] | None:
     }
 
 
-def _load_bulk_cache() -> None:
-    """Load bulk scan sessions from disk."""
-    global _bulk_scans
-    if not _BULK_CACHE_FILE.exists():
-        return
-    try:
-        data = json.loads(_BULK_CACHE_FILE.read_text(encoding="utf-8"))
-        now = datetime.now(timezone.utc)
-        with _bulk_scans_lock:
-            for bs in data:
-                try:
-                    ts = datetime.fromisoformat(bs["created"])
-                    if (now - ts).total_seconds() < _CACHE_TTL:
-                        _bulk_scans[bs["bulk_id"]] = _clean_bulk(bs)
-                except (ValueError, TypeError, KeyError, _InputError):
-                    continue
-        logger.info("Loaded %d cached bulk session(s) from disk.", len(_bulk_scans))
-    except Exception as exc:
-        logger.warning("Failed to load bulk cache: %s", exc)
-
-
-def _save_bulk_cache() -> None:
-    """Persist bulk scan sessions to disk atomically."""
-    try:
-        now = datetime.now(timezone.utc)
-        pruned = {}
-        with _bulk_scans_lock:
-            bulk_items = list(_bulk_scans.items())
-        for bid, bs in bulk_items:
-            try:
-                ts = datetime.fromisoformat(bs["created"])
-                if (now - ts).total_seconds() < _CACHE_TTL:
-                    pruned[bid] = bs
-            except (ValueError, TypeError):
-                pruned[bid] = bs
-        payload = json.dumps(list(pruned.values()), default=str, ensure_ascii=False)
-        fd, tmp_path = tempfile.mkstemp(
-            dir=str(_SCREENSHOT_DIR), suffix=".tmp", prefix="bulk_cache_",
-        )
-        closed = False
-        try:
-            os.write(fd, payload.encode("utf-8"))
-            os.close(fd)
-            closed = True
-            os.replace(tmp_path, str(_BULK_CACHE_FILE))
-        except Exception:
-            if not closed:
-                os.close(fd)
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-            raise
-    except Exception as exc:
-        logger.warning("Failed to save bulk cache: %s", exc)
-
-
-# Hydrate from disk on startup
-_load_cache()
-_load_bulk_cache()
+_open_store()
 
 
 def _resolve_ip(url: str) -> str:
@@ -629,9 +575,13 @@ async def _input_error(request: Request, exc: _InputError) -> JSONResponse:
 
 
 async def _json_body(request: Request) -> dict[str, Any]:
+    """Return the JSON object of a request, {} if it is something else."""
     try:
-        body = await request.json()
-    except ValueError:
+        # Once more through JSON: half an emoji becomes "?", and NaN is refused. Neither
+        # could be saved or sent back.
+        text = json.dumps(await request.json(), ensure_ascii=False, allow_nan=False)
+        body = json.loads(text.encode("utf-8", "replace"))
+    except (ValueError, RecursionError):
         body = None
     return body if isinstance(body, dict) else {}
 
@@ -708,47 +658,22 @@ _active_streams: dict[str, asyncio.Queue] = {}
 # scan_id -> alert fields and route of an active scan, for its live page
 _active_inputs: dict[str, dict[str, Any]] = {}
 
-# ---------------------------------------------------------------------------
-# Transparent CAPTCHA-solve (noVNC) session tokens
-# ---------------------------------------------------------------------------
-# A short-lived token is minted when a human-present scan hits a CAPTCHA gate and
-# embedded in the view_url, so the live-browser viewer is only reachable while a
-# takeover is active. SECURITY: this is a v1 guard only - the noVNC endpoint MUST
-# sit behind API auth / SSO (item #6) or a VPN before any network exposure.
-_takeover_tokens: dict[str, float] = {}  # token -> expiry (epoch seconds)
-_takeover_tokens_lock = threading.Lock()
 
+def _view_url() -> str:
+    """Return the address of the live browser, in which an analyst solves a CAPTCHA.
 
-def _issue_takeover_token(ttl_seconds: float) -> str:
-    """Mint a single-use-ish session token valid for *ttl_seconds*."""
-    token = secrets.token_urlsafe(24)
-    with _takeover_tokens_lock:
-        _takeover_tokens[token] = time.time() + ttl_seconds
-    return token
-
-
-def _validate_takeover_token(token: str) -> bool:
-    """Return True if *token* is known and unexpired (pruning expired ones)."""
-    if not token:
-        return False
-    now = time.time()
-    with _takeover_tokens_lock:
-        for t, exp in list(_takeover_tokens.items()):
-            if exp < now:
-                _takeover_tokens.pop(t, None)
-        return token in _takeover_tokens
-
-
-def _build_view_url(token: str) -> str:
-    """Build the noVNC viewer URL for *token* from interactive config."""
+    SECURITY: only the VNC password protects it. Keep its port on this computer, or
+    behind a VPN.
+    """
     cfg = _config.get("interactive", {})
     base = cfg.get("novnc_public_url") or "http://localhost:6080/vnc.html"
-    params = f"autoconnect=true&resize=scale&reconnect=true&token={token}"
+    params = "autoconnect=true&resize=scale&reconnect=true"
     password = cfg.get("vnc_password") or ""
     if password:
         params += f"&password={quote(password)}"
     sep = "&" if "?" in base else "?"
     return f"{base}{sep}{params}"
+
 
 # ---------------------------------------------------------------------------
 # Routes
@@ -759,13 +684,25 @@ def _build_view_url(token: str) -> str:
 async def index(request: Request) -> HTMLResponse:
     """Render the home page with the URL input form."""
     egress.configure(_config)
-    with _scans_lock:
-        recent = list(_scans.values())[-10:]
-    recent.reverse()
+    try:
+        recent = [{**row, "risk_category": compare.category(row["verdict"])}
+                  for row in store.recent()]
+    except sqlite3.Error as exc:
+        logger.warning("Failed to read the recent scans: %s", exc)
+        recent = []
     return templates.TemplateResponse(
         request,
         "index.html",
         {"recent_scans": recent, "route": egress.route()},
+    )
+
+
+@app.get("/compare", response_class=HTMLResponse)
+def compare_page(request: Request) -> HTMLResponse:
+    """Render "You vs SOC Box": the analyst's conclusions next to the verdicts."""
+    rows = compare.judge(store.marked())
+    return templates.TemplateResponse(
+        request, "compare.html", {"rows": rows, "summary": compare.summary(rows)},
     )
 
 
@@ -820,7 +757,6 @@ async def api_scan(request: Request) -> JSONResponse:
     human_present = bool(body.get("human_present")) and bool(
         _config.get("interactive", {}).get("enabled", False)
     )
-    solve_ttl = _config.get("interactive", {}).get("session_timeout_ms", 180_000) / 1000 + 60
 
     scan_id = uuid.uuid4().hex[:12]
 
@@ -840,12 +776,10 @@ async def api_scan(request: Request) -> JSONResponse:
         """Thread-safe callback that puts events on the async queue.
 
         For a human-present scan, an ``action_required`` (CAPTCHA gate) event is
-        enriched with a tokenised noVNC ``view_url`` so the UI can open the live
-        solver pointed at the takeover session.
+        enriched with the ``view_url`` of the live browser, so that the UI can open it.
         """
         if event_type == "action_required" and human_present and data["kind"] == "captcha":
-            token = _issue_takeover_token(solve_ttl)
-            data = {**data, "view_url": _build_view_url(token)}
+            data = {**data, "view_url": _view_url()}
         loop.call_soon_threadsafe(event_queue.put_nowait, (event_type, data))
 
     def run_scan() -> None:
@@ -904,9 +838,7 @@ async def stream(scan_id: str) -> StreamingResponse:
 
     if event_queue is None:
         # Scan may already be complete
-        with _scans_lock:
-            in_scans = scan_id in _scans
-        if in_scans:
+        if _find_scan(scan_id):
             async def done_stream():
                 yield "event: already_complete\ndata: {}\n\n"
             return StreamingResponse(
@@ -945,17 +877,6 @@ async def stream(scan_id: str) -> StreamingResponse:
     )
 
 
-@app.get("/api/takeover/validate")
-async def takeover_validate(request: Request) -> JSONResponse:
-    """Validate a noVNC session token.
-
-    Used to gate access to the live-browser viewer (and as the hook a
-    websockify token-plugin can call). Returns ``{"valid": bool}``.
-    """
-    token = request.query_params.get("token", "")
-    return JSONResponse({"valid": _validate_takeover_token(token)})
-
-
 @app.get("/results/{scan_id}", response_class=HTMLResponse)
 async def results(request: Request, scan_id: str) -> HTMLResponse:
     """Render the full scan report page.
@@ -977,8 +898,7 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
     if not _ID.fullmatch(bulk_id):
         bulk_id = ""
 
-    with _scans_lock:
-        entry = _scans.get(scan_id)
+    entry = _find_scan(scan_id)
 
     if streaming and _ID.fullmatch(scan_id):
         # Render skeleton - scan is likely still in progress
@@ -998,7 +918,7 @@ async def results(request: Request, scan_id: str) -> HTMLResponse:
         return templates.TemplateResponse(
             request,
             "error.html",
-            {"message": "Scan not found. It may have expired."},
+            {"message": "Scan not found. SOC Box deletes old scans, by default after 90 days."},
             status_code=404,
         )
 
@@ -1039,13 +959,11 @@ async def hash_lookup(request: Request) -> JSONResponse:
     Returns:
         JSON with detection counts, VT link, and any errors.
     """
-    body = await request.json()
-    sha256 = (body.get("sha256") or "").strip().lower()
-
-    if not sha256 or not re.match(r"^[a-f0-9]{64}$", sha256):
-        return JSONResponse(
-            {"error": "Invalid SHA-256 hash. Must be 64 hex characters."},
-            status_code=400,
+    sha256 = (await _json_body(request)).get("sha256")
+    sha256 = sha256.strip().lower() if isinstance(sha256, str) else ""
+    if not re.fullmatch(r"[a-f0-9]{64}", sha256):
+        raise _InputError(
+            'Invalid SHA-256 hash. Send {"sha256": "..."} with 64 characters from 0-9 and a-f.'
         )
 
     vt_key = get_api_key(_config, "virustotal")
@@ -1058,41 +976,43 @@ async def hash_lookup(request: Request) -> JSONResponse:
     vt_link = f"https://www.virustotal.com/gui/file/{sha256}"
     timeout = _config.get("requests", {}).get("timeout", 10)
 
-    try:
-        resp = http_requests.get(
+    def ask() -> tuple[int, dict[str, Any]]:
+        answer = http_requests.get(
             f"https://www.virustotal.com/api/v3/files/{sha256}",
             headers={"x-apikey": vt_key},
             timeout=timeout,
         )
-    except http_requests.exceptions.RequestException as exc:
+        attributes = answer.json()["data"]["attributes"] if answer.status_code == 200 else {}
+        return answer.status_code, attributes
+
+    try:
+        status, attrs = await asyncio.to_thread(ask)
+    except (http_requests.exceptions.RequestException, ValueError, LookupError, TypeError) as exc:
+        logger.warning("VirusTotal lookup of %s failed: %s", sha256, exc)
         return JSONResponse(
-            {"error": f"VirusTotal request failed: {exc}", "vt_link": vt_link},
+            {"error": "VirusTotal can't be reached or gave no usable answer.", "vt_link": vt_link},
             status_code=502,
         )
 
-    if resp.status_code == 404:
+    if status == 404:
         return JSONResponse({
             "found": False,
             "vt_link": vt_link,
             "message": "Hash not found in VirusTotal database.",
         })
 
-    if resp.status_code != 200:
+    if status != 200:
         return JSONResponse(
-            {"error": f"VirusTotal returned HTTP {resp.status_code}", "vt_link": vt_link},
+            {"error": f"VirusTotal returned HTTP {status}", "vt_link": vt_link},
             status_code=502,
         )
 
-    data = resp.json()
-    stats = data.get("data", {}).get("attributes", {}).get(
-        "last_analysis_stats", {},
-    )
+    stats = attrs.get("last_analysis_stats", {})
     malicious = stats.get("malicious", 0)
     suspicious = stats.get("suspicious", 0)
     undetected = stats.get("undetected", 0)
     total = scanned_engine_total(stats)
 
-    attrs = data.get("data", {}).get("attributes", {})
     ptc = attrs.get("popular_threat_classification", {})
     threat_label_list = ptc.get("popular_threat_name", [])
     threat_cat_list = ptc.get("popular_threat_category", [])
@@ -1186,8 +1106,7 @@ async def api_results(request: Request, scan_id: str) -> JSONResponse:
     Returns:
         JSON representation of the ScanReport with defanged URLs.
     """
-    with _scans_lock:
-        entry = _scans.get(scan_id)
+    entry = _find_scan(scan_id)
     if entry is None:
         return JSONResponse(
             {"error": "Scan not found", "scan_id": scan_id},
@@ -1282,8 +1201,7 @@ async def _v1_resolve(request: Request) -> tuple[str, dict] | tuple[None, None]:
     """Resolve a v1 action to a scan: existing ?scan_id= or a fresh {url} scan."""
     sid = request.query_params.get("scan_id")
     if sid:
-        with _scans_lock:
-            entry = _scans.get(sid)
+        entry = _find_scan(sid)
         return (sid, entry) if entry else (None, None)
     url, alert, _ = await _scan_target(request)
     entry = await asyncio.get_event_loop().run_in_executor(_scan_executor, _run_scan, url, alert)
@@ -1352,23 +1270,18 @@ async def v1_set_disposition(scan_id: str, request: Request) -> JSONResponse:
     at = datetime.now(timezone.utc).isoformat()
     disp_obj = {"disposition": disp, "by": analyst, "at": at, "note": note}
 
-    with _scans_lock:
-        entry = _scans.get(scan_id)
-        if entry is not None:
-            entry["disposition"] = disp_obj
-
-    persisted = store.set_disposition(scan_id, disp, analyst, note, at)
-    if not persisted:
-        if entry is None:
-            return JSONResponse({"error": "scan_id not found"}, status_code=404)
+    entry = _find_scan(scan_id)
+    if entry is None:
+        return JSONResponse({"error": "scan_id not found"}, status_code=404)
+    entry["disposition"] = disp_obj
+    if not store.set_disposition(scan_id, disp, analyst, note, at):
         # Row not in store yet - persist the scan, then set the disposition.
-        store.save_entries(_serialize_scans())
+        store.save_entries([_serialize_scan(entry)])
         store.set_disposition(scan_id, disp, analyst, note, at)
 
-    answer = {"scan_id": scan_id, "disposition": disp_obj}
-    if entry is not None:
-        answer |= _advice(entry, str(request.base_url))
-    return JSONResponse(answer)
+    return JSONResponse({
+        "scan_id": scan_id, "disposition": disp_obj, **_advice(entry, str(request.base_url)),
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -1454,8 +1367,7 @@ async def v1_scan_job(request: Request, job_id: str) -> JSONResponse:
         job = _jobs.get(job_id)
     if job:
         return JSONResponse(job)
-    with _scans_lock:
-        entry = _scans.get(job_id)
+    entry = _find_scan(job_id)
     if entry:
         return JSONResponse({
             "job_id": job_id, "status": "done", "scan_id": job_id,
@@ -1480,8 +1392,7 @@ async def api_kql(scan_id: str, user: str | None = None) -> JSONResponse:
     Returns:
         JSON with ``kql_queries`` (list of ready-to-paste KQL queries).
     """
-    with _scans_lock:
-        entry = _scans.get(scan_id)
+    entry = _find_scan(scan_id)
     if entry is None:
         return JSONResponse(
             {"error": "Scan not found", "scan_id": scan_id},
@@ -1504,14 +1415,13 @@ async def api_escalation(request: Request, scan_id: str) -> JSONResponse:
         JSON with ``escalation``, ``priority`` and ``priority_reason``.
     """
     body = await _json_body(request)
-    with _scans_lock:
-        entry = _scans.get(scan_id)
-        if entry is None:
-            return JSONResponse({"error": "Scan not found", "scan_id": scan_id}, status_code=404)
-        try:
-            entry["answers"] = writeup.read_answers(entry["report"], body.get("answers"))
-        except ValueError as exc:
-            raise _InputError(str(exc)) from None
+    entry = _find_scan(scan_id)
+    if entry is None:
+        return JSONResponse({"error": "Scan not found", "scan_id": scan_id}, status_code=404)
+    try:
+        entry["answers"] = writeup.read_answers(entry["report"], body.get("answers"))
+    except ValueError as exc:
+        raise _InputError(str(exc)) from None
     await asyncio.to_thread(store.save_entries, [_serialize_scan(entry)])
     advice = _advice(entry, str(request.base_url))
     return JSONResponse({k: advice[k] for k in ("escalation", "priority", "priority_reason")})
@@ -1538,8 +1448,7 @@ async def bulk_page(request: Request) -> HTMLResponse:
     egress.configure(_config)
     bulk_id = request.query_params.get("id", "")
     bulk_data = None
-    with _bulk_scans_lock:
-        bulk_entry = _bulk_scans.get(bulk_id) if bulk_id else None
+    bulk_entry = store.load_bulk(bulk_id) if bulk_id else None
     if bulk_entry is not None:
         # Script-safe: injected into a <script> block via |safe (holds scanned URLs).
         bulk_data = _json_script_safe(bulk_entry)
@@ -1590,8 +1499,8 @@ def api_feeds_import(source: str = "urlhaus", limit: int = 15, tag: str = "") ->
 async def api_bulk_save(request: Request) -> JSONResponse:
     """Create or update a bulk scan session.
 
-    Accepts JSON with bulk_id, scan entries, and URLs. Persists to
-    the bulk cache so sessions survive container restarts.
+    Accepts JSON with bulk_id, scan entries, and URLs. Sessions are kept as
+    long as scans.
 
     Args:
         request: The incoming HTTP request with JSON body.
@@ -1601,16 +1510,13 @@ async def api_bulk_save(request: Request) -> JSONResponse:
     """
     body = await _json_body(request)
     session = _clean_bulk({**body, "bulk_id": body.get("bulk_id") or uuid.uuid4().hex[:12]})
-    with _bulk_scans_lock:
-        _bulk_scans[session["bulk_id"]] = session
-    _save_bulk_cache()
-
+    await asyncio.to_thread(store.save_bulk, session)
     return JSONResponse({"bulk_id": session["bulk_id"]})
 
 
 @app.get("/api/bulk/{bulk_id}")
 async def api_bulk_get(bulk_id: str) -> JSONResponse:
-    """Retrieve a cached bulk scan session.
+    """Retrieve a saved bulk scan session.
 
     Args:
         bulk_id: The unique bulk session identifier.
@@ -1618,8 +1524,7 @@ async def api_bulk_get(bulk_id: str) -> JSONResponse:
     Returns:
         JSON with the bulk session data, or 404.
     """
-    with _bulk_scans_lock:
-        bs = _bulk_scans.get(bulk_id)
+    bs = store.load_bulk(bulk_id)
     if bs is None:
         return JSONResponse(
             {"error": "Bulk session not found", "bulk_id": bulk_id},
@@ -1705,8 +1610,6 @@ def main() -> None:
     # subprocess, which is wrong for production: SOC Box holds scan/job/stream state
     # and the persistent per-thread browsers in memory, none of which survive a
     # reload. (--no-reload is still accepted as an explicit no-op.)
-    import os
-
     reload_requested = "--reload" in sys.argv or os.getenv(
         "SOCBOX_RELOAD", "").strip().lower() in ("1", "true", "yes")
     is_dev = reload_requested and "--no-reload" not in sys.argv
