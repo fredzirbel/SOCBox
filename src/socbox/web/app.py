@@ -32,7 +32,7 @@ from slowapi.util import get_remote_address
 from starlette.responses import Response, StreamingResponse
 
 from socbox import egress, store
-from socbox.alert import clean_context, read_alert, refang, why_no_link
+from socbox.alert import clean_context, read_alert, why_no_link
 from socbox.config import get_api_key, load_config
 from socbox.enrich import enrich_ips
 from socbox.feeds.virustotal import scanned_engine_total
@@ -51,6 +51,7 @@ from socbox.web.auth import (
 )
 from socbox.web.defang import defang as defang_url
 from socbox.web.escalation import generate_kql_queries
+from socbox.web.kql import classify_indicators, generate_from_text
 from socbox.web.osint import generate_osint_links, lookup_link, site_domain
 
 # ---------------------------------------------------------------------------
@@ -1631,17 +1632,6 @@ async def api_bulk_get(bulk_id: str) -> JSONResponse:
 # Analyst tools: IP enrichment
 # ---------------------------------------------------------------------------
 
-# Matches IPv4 and (loosely) IPv6 so an analyst can paste a raw alert blob.
-_IP_RE = re.compile(
-    r"\b(?:\d{1,3}\.){3}\d{1,3}\b"          # IPv4
-    r"|\b(?:[A-Fa-f0-9]{1,4}:){2,7}[A-Fa-f0-9]{1,4}\b",  # IPv6 (loose)
-)
-
-
-def _extract_ips(text: str) -> list[str]:
-    """Pull IP-looking tokens from a blob, refanging ``1[.]2[.]3[.]4`` first."""
-    return _IP_RE.findall(refang(text or ""))
-
 
 @app.get("/tools/ip", response_class=HTMLResponse)
 async def ip_enrich_page(request: Request) -> HTMLResponse:
@@ -1652,27 +1642,24 @@ async def ip_enrich_page(request: Request) -> HTMLResponse:
 @app.post("/api/enrich/ip")
 @limiter.limit(_scan_rate_limit)
 async def api_enrich_ip(request: Request) -> JSONResponse:
-    """Enrich one or many IPs across VT / AbuseIPDB / IPinfo / MaxMind.
+    """Enrich one or many IPs across VT / AbuseIPDB / IPinfo.
 
     Accepts ``{"ips": [...]}``, ``{"ip": "..."}``, or ``{"text": "<blob>"}``
     (IPs are extracted and refanged from the blob). Returns one result per
     unique IP with live reputation/geo/ASN data and copyable OSINT links.
     """
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-
+    body = await _json_body(request)
     ips: list[str] = []
     if isinstance(body.get("ips"), list):
         ips = [str(x) for x in body["ips"]]
     elif body.get("ip"):
         ips = [str(body["ip"])]
     elif body.get("text"):
-        ips = _extract_ips(str(body["text"]))
-
+        ips = (await asyncio.to_thread(classify_indicators, str(body["text"]), _config))["ips"]
+        if not ips:
+            raise _InputError("There is no IP address in this text.")
     if not ips:
-        return JSONResponse({"error": "No IPs provided"}, status_code=400)
+        raise _InputError('Send a JSON object with "text", "ip" or "ips".')
 
     loop = asyncio.get_event_loop()
     results = await loop.run_in_executor(None, enrich_ips, ips, _config)
@@ -1696,16 +1683,10 @@ async def api_kql_generate(request: Request) -> JSONResponse:
     Accepts ``{"text": "<indicators>"}``. Returns the classified indicators and
     ready-to-paste queries.
     """
-    from socbox.web.kql import generate_from_text
-
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    text = str(body.get("text") or "").strip()
+    text = str((await _json_body(request)).get("text") or "").strip()
     if not text:
-        return JSONResponse({"error": "No indicators provided"}, status_code=400)
-    return JSONResponse(generate_from_text(text))
+        raise _InputError('Send a JSON object with the indicators in "text".')
+    return JSONResponse(await asyncio.to_thread(generate_from_text, text, _config))
 
 
 # ---------------------------------------------------------------------------

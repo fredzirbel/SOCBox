@@ -13,6 +13,8 @@ import socbox.web.auth as auth
 from socbox.models import FeedResult, FileDownloadInfo, RiskCategory, ScanReport
 from socbox.web import writeup
 from socbox.web.escalation import generate_kql_queries
+from socbox.web.kql import generate_from_text
+from socbox.web.kql_lessons import _LESSONS
 
 TYPES = ("phishing", "aitm", "device_code", "consent", "clickfix", "malware", "scam", "")
 ALERT = {"user": "jo@corp.com", "sender": "bad@mail-evil.com", "sender_ip": "198.51.100.9",
@@ -27,24 +29,33 @@ SCHEMA = {
                    "SenderIPv6 RecipientEmailAddress Subject DeliveryAction ThreatTypes "
                    "LatestDeliveryLocation",
     "DeviceNetworkEvents": "Timestamp DeviceName ActionType RemoteIP RemotePort RemoteUrl "
-                           "InitiatingProcessFileName InitiatingProcessAccountName",
+                           "InitiatingProcessFileName InitiatingProcessAccountName "
+                           "InitiatingProcessId InitiatingProcessCreationTime",
     "DeviceFileEvents": "Timestamp DeviceName ActionType FileName FolderPath SHA256 FileOriginUrl "
                         "InitiatingProcessAccountName",
     "DeviceProcessEvents": "Timestamp DeviceName FileName SHA256 ProcessCommandLine AccountName "
-                           "AccountUpn InitiatingProcessFileName InitiatingProcessCommandLine",
+                           "AccountUpn InitiatingProcessFileName InitiatingProcessCommandLine "
+                           "ProcessId ProcessCreationTime",
     "DeviceRegistryEvents": "Timestamp DeviceName RegistryKey RegistryValueName RegistryValueData "
                             "InitiatingProcessAccountName",
     "CloudAppEvents": "Timestamp ActionType IPAddress CountryCode RawEventData",
     "EntraIdSignInEvents": "Timestamp AccountUpn ErrorCode SessionId IPAddress Country UserAgent",
     "SigninLogs": "TimeGenerated UserPrincipalName AppDisplayName AppId ResourceDisplayName "
                   "IPAddress Location UserAgent ResultType ResultDescription SessionId "
-                  "RiskLevelDuringSignIn AuthenticationProtocol",
+                  "RiskLevelDuringSignIn AuthenticationProtocol Type",
     "AuditLogs": "TimeGenerated ActivityDisplayName OperationName Result ResultDescription "
                  "InitiatedBy TargetResources AdditionalDetails",
 }
+# These columns have the same type in both sign-in tables, so a union of them is safe.
+SCHEMA["AADNonInteractiveUserSignInLogs"] = SCHEMA["SigninLogs"]
 # Names that the queries make themselves
 MADE_UP = {"User", "FromIP", "By", "App", "Rule", "Known", "Users", "FirstSeen", "LastSeen",
-           "Addresses", "Countries", "Browsers", "Parameters", "UserId"}
+           "Addresses", "Countries", "Browsers", "Parameters", "UserId", "SignIns", "Apps", "Risk",
+           "Sessions"}
+# Names that the answers to the tasks make
+IN_ANSWERS = {"Clicks", "People", "FirstClick", "ClickTime", "Emails", "Recipients", "Started",
+              "Worked", "Failed", "Failures", "Hours", "Setting", "Name", "Value", "UserCount",
+              "Target", "ConnectedAt"}
 
 
 def build(kind: str, category: RiskCategory = RiskCategory.MALICIOUS, **more) -> ScanReport:
@@ -100,17 +111,46 @@ def _names(kind: str, **more) -> dict[str, str]:
     return {q["name"]: q["query"] for q in generate_kql_queries(build(kind, **more), ALERT)}
 
 
+def _check_columns(query: str, name: str, made_up: set[str]) -> None:
+    code = re.sub(r'"(?:\\.|[^"\\])*"', '""', query)  # without the values
+    code = re.sub(r"//.*", "", code)
+    tables = set(re.findall(r"\b(?:\w+Events|EmailUrlInfo|\w*Sign[iI]nLogs|AuditLogs)\b", code))
+    assert tables and tables <= set(SCHEMA), name
+    known = made_up | set(SCHEMA) | {c for t in tables for c in SCHEMA[t].split()}
+    assert set(re.findall(r"\b[A-Z]\w+", code)) <= known, name
+    assert re.search(r"ago\((?:7|30)d\)", code), name
+    assert code.count("(") == code.count(")"), name
+
+
 @pytest.mark.parametrize("kind", TYPES)
 @pytest.mark.parametrize("alert", [ALERT, {}])
 def test_the_queries_use_only_real_tables_and_columns(kind, alert) -> None:
     for query in generate_kql_queries(build(kind), alert):
-        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', query["query"])  # without the values
-        tables = set(re.findall(r"\b(?:\w+Events|EmailUrlInfo|SigninLogs|AuditLogs)\b", code))
-        assert tables and tables <= set(SCHEMA), query["name"]
-        known = MADE_UP | set(SCHEMA) | {c for t in tables for c in SCHEMA[t].split()}
-        assert set(re.findall(r"\b[A-Z]\w+", code)) <= known, query["name"]
-        assert "ago(7d)" in code
-        assert code.count("(") == code.count(")")
+        _check_columns(query["query"], query["name"], MADE_UP)
+
+
+def test_every_query_has_a_lesson_with_a_working_answer() -> None:
+    pasted = generate_from_text(f"198.51.100.7 evil.com a@b.com {'a' * 64}")["queries"]
+    queries = pasted + [q for k in TYPES for q in generate_kql_queries(build(k), ALERT)]
+    # Nothing unused, and none is missing: a query without a lesson can't be built
+    assert {q["name"] for q in queries} == set(_LESSONS)
+    for query in queries:
+        assert query["meaning"].endswith(".") and query["task"].endswith(".")
+        answer = query["answer"]
+        if answer.startswith("//"):
+            answer = "\n".join(query["query"].split("\n")[:-2]) + "\n" + answer
+        _check_columns(answer, query["name"], MADE_UP | IN_ANSWERS)
+
+
+def test_the_label_says_where_a_query_runs() -> None:
+    def places(alert):
+        return {q["name"]: q["platform"] for q in generate_kql_queries(build("aitm"), alert)}
+    for name in ("Sign-ins From New Addresses", "MFA Methods Added"):
+        # Without a user they start with UrlClickEvents, which is a Defender table.
+        assert places(ALERT)[name] == "Sentinel"
+        assert places({})[name] == "Defender portal with Sentinel"
+    assert places({})["Inbox Rules and Forwarding"] == "Defender XDR"
+    assert "AADNonInteractiveUserSignInLogs" in _names("aitm")["Sign-ins From New Addresses"]
 
 
 def test_the_queries_fit_the_attack() -> None:
@@ -156,7 +196,7 @@ def test_hostile_values_stay_inside_their_string(kind) -> None:
         {"kind": k, "value": evil + "y" * 20, "note": ""} for k in writeup.KIND_NAMES])
     report.file_download = FileDownloadInfo(True, evil, sha256=evil)
     for query in generate_kql_queries(report, dict.fromkeys(ALERT, evil)):
-        assert "union" not in re.sub(r'"(?:\\.|[^"\\\n])*"', "", query["query"])
+        assert "Secrets" not in re.sub(r'"(?:\\.|[^"\\\n])*"', "", query["query"])
 
 
 # --- Next steps and note ---------------------------------------------------------
@@ -488,7 +528,8 @@ def test_the_page_shows_every_step_and_how_the_score_came_together(client) -> No
     for part in ("Malicious - 95% confidence</h1>", "1. hxxps://kit[.]pages[.]dev/login",
                  'data-copy="https://kit.pages.dev/done"', "How the 97% came together",
                  "Page: fake &lt;b&gt;sign-in&lt;/b&gt;", "75%", "2.6%", "Noted, without weight",
-                 "What it could not check", "- Defender XDR"):
+                 "What it could not check", "- Defender XDR",
+                 "What a hit means:", "Now change it:", "Show the answer"):
         assert part in page, part
     report.path, report.confidence = [], 0.0
     page = client.get("/results/demo").text
