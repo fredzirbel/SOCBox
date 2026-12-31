@@ -160,6 +160,8 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
 
     _overlay_auth_secrets(config)
     _validate_scoring_config(config)
+    if config.get("storage"):
+        _require_numeric(config["storage"], "keep_days", min_value=0.0)
 
     return config
 

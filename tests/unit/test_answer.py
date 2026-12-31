@@ -85,7 +85,6 @@ def build(kind: str, category: RiskCategory = RiskCategory.MALICIOUS, **more) ->
 def client(monkeypatch) -> TestClient:
     monkeypatch.setitem(auth._cfg, "auth", {"mode": "disabled", "service_tokens": [], "oidc": {}})
     monkeypatch.setattr(app_module, "_scans", {})
-    monkeypatch.setattr(app_module, "_save_cache", lambda: None)
     return TestClient(app_module.app)
 
 
@@ -360,9 +359,7 @@ def test_other_answers_are_refused(client, answers) -> None:
     assert "answers" not in app_module._scans["demo"]
 
 
-def test_the_answers_are_kept_with_the_scan(client, monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(app_module.store, "_db_path", None)
-    app_module.store.init(tmp_path / "t.db")
+def test_the_answers_are_kept_with_the_scan(client) -> None:
     _keep(build("phishing"), alert=ALERT)
     answers = {"clicked": "yes", "signins": "succeeded", "clicks": 3, "emails": None,
                "requested": ["password", "session"], "priority": ""}
@@ -370,8 +367,7 @@ def test_the_answers_are_kept_with_the_scan(client, monkeypatch, tmp_path) -> No
     assert reply["priority"] == "High" and "taken over" in reply["priority_reason"]
     assert reply["escalation"].startswith("#### High Priority")
 
-    app_module._scans.clear()
-    app_module._scans.update(app_module._deserialize_scans(app_module.store.load_entries()))
+    app_module._scans.clear()  # as after a restart
     page = client.get("/results/demo").text
     assert 'name="signins" value="succeeded" checked' in page and 'value="3"' in page
     assert "High Priority" in page and page.count(" checked>") == 7
@@ -437,7 +433,7 @@ def test_the_resolved_address_is_for_searching_only(client, monkeypatch) -> None
 
 def test_scans_survive_a_restart_and_old_ones_still_open(client) -> None:
     _keep(build("malware"), alert=ALERT)
-    entry = app_module._serialize_scans()[0]
+    entry = app_module._serialize_scan(app_module._scans["demo"])
     again = app_module._deserialize_scans([entry])["demo"]
     assert again["alert"] == ALERT and again["report"] == build("malware")
 
@@ -463,7 +459,7 @@ def test_the_command_line_shows_the_answer_and_no_markup_of_the_page(capsys) -> 
 
 def test_an_old_report_shows_its_redirects(client) -> None:
     _keep(build("phishing"))
-    entry = app_module._serialize_scans()[0]
+    entry = app_module._serialize_scan(app_module._scans["demo"])
     del entry["report"]["path"]
     entry["report"]["score_breakdown"] = {"composite": 3.0, "raised_to": 90.0, "analyzers": []}
     app_module._scans.update(app_module._deserialize_scans([entry]))

@@ -204,6 +204,12 @@ td .copy { display: inline-block; }
 .sources div div span { color: var(--soft); }
 .sources div div b { font-weight: 400; text-align: right; overflow-wrap: anywhere; }
 
+/* You vs SOC Box. On a phone the head of the table is hidden, so the cells say what they are. */
+.compare .day { white-space: nowrap; }
+@media (max-width: 640px) {
+    .compare [data-name]::before { content: attr(data-name) ": "; color: var(--soft); font-weight: 400; }
+}
+
 /* --- Enlarged screenshot --- */
 dialog { max-width: 94vw; max-height: 94vh; padding: 0; border: 0; border-radius: 12px; background: var(--card); cursor: zoom-out; opacity: 0; transition: opacity .25s, display .25s allow-discrete, overlay .25s allow-discrete; }
 dialog[open] { opacity: 1; }

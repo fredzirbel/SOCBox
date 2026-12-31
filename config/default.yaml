@@ -87,6 +87,10 @@ auth:
 # Also: env SOCBOX_ALLOWED_HOSTS, separated by commas.
 allowed_hosts: []
 
+# Scans, their pictures and bulk sessions are deleted after so many days. 0 = never.
+storage:
+  keep_days: 90
+
 # ── SSRF guard ───────────────────────────────────────────────────────────────
 # Block scans whose target resolves to a private / loopback / link-local /
 # cloud-metadata address, so the scanner can't be turned into a server-side
